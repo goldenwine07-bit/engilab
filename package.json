@@ -1,0 +1,30 @@
+﻿{
+  "name": "engilab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Laboratório Virtual Multidisciplinar de Engenharia",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build:packages": "npm run build -w @engilab/simulation-core && npm run build -w @engilab/simulation-2d && npm run build -w @engilab/electronics && npm run build -w @engilab/informatics && npm run build -w @engilab/mechanics && npm run build -w @engilab/shared && npm run build -w @engilab/simulation-3d",
+    "build:api": "npm run build -w @engilab/api",
+    "build:web": "npm run build -w @engilab/web",
+    "build": "npm run build:packages && npm run build:api && npm run build:web",
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "npm run dev -w @engilab/web",
+    "dev:api": "npm run dev -w @engilab/api",
+    "start": "npm run start -w @engilab/api",
+    "seed": "npm run seed -w @engilab/api",
+    "test": "npm run build:packages && node scripts/test.mjs",
+    "lint": "npm run lint -w @engilab/web"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3"
+  }
+}

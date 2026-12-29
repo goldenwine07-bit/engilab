@@ -1,0 +1,299 @@
+# EngiLab — Contratos de API
+
+> Documentação dos endpoints da API Fastify (`apps/api/src/routes/*.ts`). A validação de entrada usa Zod (`apps/api/src/validation.ts`, ver `MODELOS_VALIDACAO.md`).
+
+## Convenções
+
+- **Base URL (dev)**: `http://localhost:3333` (ou `http://localhost:5174/api` via proxy Vite).
+- **JSON**: pedidos e respostas em JSON (`Content-Type: application/json`).
+- **Erros**: `{ "message": "…", "details"?: { campo: ["…"] } }`.
+  - `400` pedido inválido / regra de negócio; `401` sem sessão ou token inválido; `403` sem permissão, conta suspensa, instituição suspensa ou **instituição sem licença activa**; `404` recurso não encontrado (ou de outra instituição); `409` conflito (ex.: e-mail duplicado).
+- **Autenticação**: `Authorization: Bearer <token>`; JWT de 12 h assinado com `JWT_SECRET`, payload `{ sub: <userId> }`.
+- **Licença institucional**: para além de verificar o estado da conta, o `authenticate` consulta a instituição em cada pedido. Se a licença não estiver activa (`license_status = 'active'` e `licensed_until` nula ou ≥ hoje), todas as rotas autenticadas com instituição respondem `403`. O login e o registo por convite aplicam a mesma regra.
+- **Formato das respostas**: a maioria dos endpoints **devolve o objecto ou array directamente** (sem envelope). Excepções: `GET /api/auth/me` e `PATCH /api/auth/me` devolvem `{ user }`; `GET /api/notifications` devolve `{ items, unreadCount }`.
+- **Isolamento**: todas as rotas autenticadas com instituição usam `requireInstitution(request)` e filtram por `institution_id`; recursos de outra instituição respondem `404`.
+- **Paginação**: não existe paginação; listas são limitadas internamente (ex.: experiências `limit` até 200; valores por omissão documentados abaixo).
+
+---
+
+## 1. Autenticação (`routes/auth.ts`)
+
+### `POST /api/auth/register` — público (apenas por convite)
+Não existe auto-registo livre. A conta só é criada se existir um **convite pendente** (`invitations.status = 'pending'`) para o e-mail indicado, criado previamente pelo professor (estudante, ligado a uma turma) ou pelo director institucional (professor/director). O papel, a instituição e a turma vêm do convite; se for estudante é inscrito automaticamente na turma. O convite passa a `accepted`; são criadas notificações de boas-vindas e para o autor do convite e registada auditoria.
+
+**Body**
+```json
+{ "name": "string (2–120)", "email": "email", "password": "string (8–72)" }
+```
+**Respostas**
+- `201` → `{ token, user: { id, institutionId, institution: { id, name, slug, plan }, role, name, email, status, createdAt, lastLoginAt } }`
+- `400` dados inválidos (ex.: palavra-passe fraca; o convite não é consumido) · `403` sem convite pendente para o e-mail, instituição suspensa ou **sem licença activa** · `409` já existe conta com este e-mail
+
+### `POST /api/auth/login` — público
+**Body**: `{ "email": "email", "password": "string" }`
+- `200` → `{ token, user }`
+- `401` credenciais inválidas · `403` conta suspensa, instituição suspensa ou **instituição sem licença activa**
+
+### `GET /api/auth/me` — autenticado
+- `200` → `{ user }`
+
+### `PATCH /api/auth/me` — autenticado
+**Body**: `{ "name": "string (2–120)" }` → `200 { user }`
+
+### `POST /api/auth/change-password` — autenticado
+**Body**: `{ "currentPassword": "string", "newPassword": "string (8–72)" }` → `200 { message }` · `400` palavra-passe actual incorrecta
+
+### `POST /api/auth/forgot-password` — público
+**Body**: `{ "email": "email" }` → `200 { message, resetToken? }` (`resetToken` só é incluído quando `EXPOSE_RESET_TOKENS=true`, ou seja, fora de produção; **não há envio real de e-mail**).
+
+### `POST /api/auth/reset-password` — público
+**Body**: `{ "token": "string (>=10)", "newPassword": "string (8–72)" }` → `200 { message }` · `400` token inválido/expirado (validade 1 h, uso único)
+
+---
+
+## 2. Instituições (`routes/institutions.ts`)
+
+### `GET /api/public/institutions` — público
+- `200` → `PublicInstitution[]` (`{ id, name, slug, plan }`) apenas instituições `active` **e com licença activa** (sem prazo ou `licensedUntil` ≥ hoje), ordenadas por nome.
+
+### `GET /api/institution` — autenticado com instituição
+- `200` → `InstitutionInfo` (`{ id, name, slug, plan, status, licenseStatus, licensedUntil, licensedAt, licenseActive, createdAt, stats: { users, classes, projects, experiments } }`)
+- `licenseActive` é calculado (`licenseStatus === 'active'` e `licensedUntil` nula ou ≥ hoje).
+
+### `PATCH /api/institution` — admin da instituição
+**Body**: `{ "name": "string (2–120)" }` → `200 InstitutionInfo`. O director institucional não pode alterar o plano, estado ou licença (campos ignorados na validação).
+
+### `GET /api/institutions` — superadmin
+- `200` → `InstitutionInfo[]` (todas, com contagens `stats` e dados de licença)
+
+### `POST /api/institutions` — superadmin
+**Body**: `{ "name", "slug" (regex `^[a-z0-9]+(?:-[a-z0-9]+)*$`, 2–40), "plan" ("free"|"premium"|"institutional", default "free"), "licensedUntil"? (AAAA-MM-DD | null; omitido/null = sem prazo), "adminName", "adminEmail", "adminPassword" }`
+- `201` → `InstitutionInfo` — cria a instituição **já com licença activa** (`licenseStatus: 'active'`, `licensedAt = agora`) e a primeira conta de director institucional
+- `400` data de validade inválida ou no passado · `409` slug ou e-mail duplicado
+
+### `PATCH /api/institutions/:id` — superadmin
+**Body (parcial)**: `{ "name"?, "plan"?, "status"? ("active"|"suspended"), "licenseStatus"? ("active"|"inactive"), "licensedUntil"? (AAAA-MM-DD | null) }`
+- `200` → `InstitutionInfo` · `400` data de validade inválida/no passado quando a licença fica activa
+- Conceder (`licenseStatus: 'active'`) actualiza `licensedAt`; revogar (`inactive`) bloqueia de imediato login, sessões existentes, criação de contas/convites e registos por convite dessa instituição. Passar `licensedUntil: null` remove o prazo.
+
+---
+
+## 3. Utilizadores (`routes/users.ts`)
+
+### `GET /api/users` — admin (própria instituição) / superadmin (todos)
+**Query**: `role?` (`admin`|`teacher`|`student`), `q?` (nome/e-mail)
+- `200` → `UserRow[]` (`{ id, institutionId, role, name, email, status, createdAt, lastLoginAt }`)
+
+### `POST /api/users` — admin (convidar docente/director)
+Deixa de criar contas directamente: cria um **convite de pré-registo** (`Invitation`, estado `pending`) para um professor ou director institucional. A conta só nasce quando o convidado concluir `POST /api/auth/register` com este e-mail. Exige licença activa na instituição.
+**Body**: `{ "name", "email", "role": "teacher"|"admin" }`
+- `201` → `Invitation` (`{ id, institutionId, classId, className, email, name, role, status, invitedBy, invitedByName, createdAt, acceptedAt, revokedAt }`)
+- `400` papel inválido (ex.: `student` — estudantes são adicionados na turma; `superadmin` proibido) · `403` sem licença activa · `409` já existe conta ou convite pendente para o e-mail
+- (Superadmin não tem instituição associada: esta rota destina-se ao director institucional.)
+
+### `PATCH /api/users/:id` — admin (da sua instituição) / superadmin
+**Body (parcial)**: `{ "name"?, "status"? ("active"|"suspended"), "password"? }`
+- `200` → `UserRow` · `400` tentar alterar `role` (o perfil vem do convite e é imutável), suspender-se a si próprio ou deixar a instituição sem director institucional activo · `404` utilizador de outra instituição.
+
+### `GET /api/invitations` — admin (instituição)
+- `200` → `Invitation[]` — convites com estado `pending` da instituição (docentes/directores convidados e estudantes ainda sem conta, com `className`).
+
+### `DELETE /api/invitations/:id` — admin ou professor titular (apenas convites de estudante das suas turmas)
+- Revoga um convite pendente (`status = 'revoked'`, `revokedAt`); o convidado deixa de poder criar conta com esse e-mail.
+- `200 { message }` · `400` convite já não está pendente · `403` professor a tentar revogar convite de docente/director ou de turma alheia · `404` convite inexistente ou de outra instituição.
+
+---
+
+## 4. Cursos e Turmas (`routes/academic.ts`)
+
+### `GET /api/courses` — autenticado
+- `200` → `Course[]` (`{ id, name, code, createdAt, classCount }`) da instituição.
+
+### `POST /api/courses` — admin
+**Body**: `{ "name": "string (2–160)", "code": "string (2–12, convertido para maiúsculas)" }`
+- `201` → `Course` · `409` código duplicado na instituição
+
+### `PATCH /api/courses/:id` — admin
+**Body (parcial)**: `{ "name"?, "code"? }` → `200 Course`
+
+### `DELETE /api/courses/:id` — admin
+- `200 { message }` · `409` se existirem turmas associadas (curso em uso)
+
+### `GET /api/classes` — autenticado
+- `admin`: todas as turmas da instituição; `teacher`: turmas onde é titular; `student`: turmas onde está inscrito (`enrolled: true`).
+- `200` → `ClassRoom[]` (`{ id, institutionId, name, academicYear, semester, description, courseId, courseName, courseCode, teacherId, teacherName, createdAt, studentCount, activityCount, enrolled? }`)
+
+### `POST /api/classes` — teacher / admin
+**Body**: `{ "name" (2–140), "courseId", "academicYear" (1–20), "semester"?, "description"?, "teacherId"? }`
+- Teacher cria com `teacherId = próprio`; admin pode indicar `teacherId` (docente activo da instituição).
+- `201` → `ClassRoom` · `400` curso/docente inválido
+
+### `GET /api/classes/:id` — admin, docente titular ou estudante inscrito
+- `200` → `ClassDetail` (inclui `students: ClassStudent[]`, `invitations: Invitation[]` — convites de estudante pendentes da turma, vazio para estudantes —, `activities: Activity[]`, `activityCount`); estudante só vê actividades publicadas/encerradas e `enrolled: true`.
+- `403` docente não titular / estudante não inscrito · `404` outra instituição
+
+### `PATCH /api/classes/:id` — admin ou docente titular
+**Body (parcial)**: `{ "name"?, "courseId"?, "academicYear"?, "semester"?, "description"?, "teacherId"? }` (só admin altera `teacherId`)
+- `200` → `ClassRoom`
+
+### `DELETE /api/classes/:id` — admin ou docente titular
+- `200 { message }`
+
+### `POST /api/classes/:id/students` — admin ou docente titular
+**Body**: `{ "email": "email", "name"?: "string (2–120)" }`
+- Se já existir **estudante activo** com esse e-mail na instituição → inscreve-o imediatamente na turma.
+- Se o e-mail não tiver conta → exige `name` e cria um **convite de estudante** (`role: 'student'`, `classId` = esta turma) que fica pendente até o estudante concluir `/registo`; nesse momento é inscrito automaticamente. Exige licença activa.
+- `201` → `{ students: ClassStudent[], invitations: Invitation[] }` (listas actualizadas)
+- `400` e-mail sem conta e sem `name`, ou estudante suspenso · `404` e-mail pertencente a outra instituição · `409` estudante já inscrito, conta com outro papel (ex.: docente) ou já existe convite pendente para o e-mail · `403` professor não titular.
+
+### `DELETE /api/classes/:id/students/:studentId` — admin ou docente titular
+- `200` → `{ students: ClassStudent[], invitations: Invitation[] }` · `404` não inscrito
+
+---
+
+## 5. Actividades, Submissões e Avaliação (`routes/activities.ts`)
+
+### `GET /api/activities` — autenticado
+**Query**: `status?` (`draft`|`published`|`closed`), `q?`, `classId?`
+- `200` → `Activity[]` (`{ id, institutionId, classId, className, title, description, labId, maxGrade, dueDate, status, authorId, authorName, createdAt, updatedAt, submissionCount?, gradedCount?, enrollmentCount?, mySubmission? }`)
+- Estudantes só vêem actividades publicadas/encerradas das turmas onde estão inscritos, com `mySubmission` preenchido.
+- Docentes vêem actividades das suas turmas; admin vê todas da instituição.
+
+### `GET /api/activities/:id` — autenticado
+- Estudante inscrito: `ActivityDetail` com `mySubmission` e sem lista de submissões (`403` se não inscrito; `404` rascunho).
+- Docente responsável/admin: `ActivityDetail` com `submissions: Submission[]` (`403` se não for responsável; `404` outra instituição).
+
+### `POST /api/activities` — teacher / admin com gestão da turma
+**Body**: `{ "classId", "title" (2–180), "description"?, "labId"? (validado contra o catálogo), "maxGrade"? (0.1–100, default 20), "dueDate"? (ISO ou null), "status"?: "draft"|"published"|"closed" (default "published") }`
+- `201` → `ActivityDetail` (`submissions: []`); se publicada notifica os estudantes inscritos.
+
+### `PATCH /api/activities/:id` — teacher responsável / admin
+**Body (parcial)**: `{ "title"?, "description"?, "labId"?, "maxGrade"?, "dueDate"?, "status"? }`
+- `200` → `ActivityDetail`
+
+### `DELETE /api/activities/:id` — teacher responsável / admin
+- `200 { message }`
+
+### `POST /api/activities/:id/submissions` — estudante inscrito
+**Body**: `{ "content"?: "string (<=10000)", "projectId"?: "id de projecto próprio" | null }` (pelo menos `content` ou `projectId`)
+- `201` → `Submission` (ou `200` se estiver a reenviar uma submissão devolvida/em submissão)
+- `400` actividade não publicada / sem conteúdo nem projecto / projecto inválido · `403` não inscrito ou projecto de outro autor · `404` actividade de outra instituição · `409` submissão já avaliada (não pode ser alterada)
+- Notifica o autor da actividade.
+
+### `GET /api/activities/:id/submissions` — teacher responsável / admin
+- `200` → `Submission[]` · `403` estudantes ou docente não responsável · `404` outra instituição
+
+### `PATCH /api/submissions/:id/grade` — teacher responsável / admin
+**Body**: `{ "status"?: "graded"|"returned" (default "graded"), "grade"?: number (0..maxGrade; obrigatório se graded), "feedback"?: "string (<=4000)" }`
+- `200` → `Submission` · `400` nota em falta/fora do intervalo · `403` estudante ou docente não responsável · `404` outra instituição
+- `graded`: guarda nota/feedback, `gradedBy`, `gradedAt` e notifica o estudante («Actividade avaliada»). `returned`: limpa a nota e notifica «Submissão devolvida para revisão».
+
+### Estrutura `Submission`
+`{ id, activityId, activityTitle?, className?, maxGrade?, studentId, studentName, studentEmail?, content, projectId, projectTitle?, status: "submitted"|"graded"|"returned", grade, feedback, submittedAt, gradedAt }`
+
+---
+
+## 6. Projectos e Experiências (`routes/projects.ts`)
+
+### `GET /api/projects` — autenticado
+- Estudante: apenas os seus projectos. Docente: os seus + projectos partilhados (`is_shared`) da instituição. Admin: todos da instituição.
+- `200` → `ProjectSummary[]` (`{ id, institutionId, ownerId, ownerName, title, description, isShared, experimentCount, createdAt, updatedAt }`)
+
+### `GET /api/projects/:id` — dono, admin ou docente (se partilhado)
+- `200` → `ProjectDetail` (`ProjectSummary & { experiments: ExperimentRecord[] }`) · `404` outra instituição (mesmo que partilhado) · `403` docente em projecto não partilhado
+
+### `POST /api/projects` — autenticado
+**Body**: `{ "title" (2–160), "description"?, "isShared"? (boolean, default false) }` → `201 ProjectSummary`
+
+### `PATCH /api/projects/:id` — apenas o dono
+**Body (parcial)**: `{ "title"?, "description"?, "isShared"? }` → `200 ProjectSummary` · `403` se não for o dono
+
+### `DELETE /api/projects/:id` — apenas o dono
+- `200 { message }` · `403` se não for o dono
+
+### `GET /api/experiments` — autenticado
+**Query**: `projectId?`, `labId?`, `limit?` (1–200, default 100)
+- Estudante: só as suas; docente: as suas + de projectos partilhados da instituição; admin: todas da instituição.
+- `200` → `ExperimentRecord[]` (`{ id, institutionId, userId, userName, projectId, projectTitle, labId, title, parameters, results, summary, notes, createdAt }`)
+
+### `POST /api/experiments` — autenticado com instituição
+**Body**
+```json
+{
+  "projectId": "id de projecto próprio ou null (opcional)",
+  "labId": "id de laboratório do catálogo (obrigatório)",
+  "title": "string (1–160)",
+  "parameters": { "chave": "string | number | boolean" },
+  "results": "qualquer JSON",
+  "summary": [{ "label": "string", "value": "string", "unit"?: "string", "highlight"?: true }],
+  "notes"?: "string (<=4000)"
+}
+```
+- `201` → `ExperimentRecord` · `400` `labId` inválido, parâmetros não primitivos ou projecto inexistente/de outro dono
+
+### `DELETE /api/experiments/:id` — apenas o autor
+- `200 { message }` · `403` se não for o autor
+
+---
+
+## 7. Materiais (`routes/materials.ts`)
+
+### `GET /api/materials` — autenticado
+**Query**: `area?`, `type?`, `labId?`, `q?` — devolve materiais da instituição.
+- `200` → `Material[]` (`{ id, institutionId, authorId, authorName, title, description, type, area, labId, url, content, createdAt, updatedAt }`)
+
+### `GET /api/materials/:id` — autenticado
+- `200` → `Material` · `404` outra instituição
+
+### `POST /api/materials` — teacher / admin
+**Body**: `{ "title" (2–180), "description"?, "type": "article"|"video"|"pdf"|"sheet"|"reference"|"slides", "area": "electronica"|"informatica"|"mecanica"|"geral", "labId"?, "url"?, "content"? }`
+- `201` → `Material`; `reference` exige `labId`, `url` ou `content`.
+
+### `PATCH /api/materials/:id` — admin ou autor (teacher)
+**Body (parcial)**: `{ "title"?, "description"?, "type"?, "area"?, "labId"?, "url"?, "content"? }` → `200 Material`
+
+### `DELETE /api/materials/:id` — admin ou autor (teacher)
+- `200 { message }`
+
+---
+
+## 8. Dashboard, Relatórios, Pesquisa, Notificações e Laboratórios
+
+### `GET /api/dashboard` — autenticado
+- `200` → `{ role, stats: [{ key, label, value, hint }], deadlines: [{ id, title, dueDate, className, activityId, submitted? }], recent: [{ id, title, subtitle, date, link, kind }] }`
+- `student`: laboratórios disponíveis, turmas inscritas, projectos, experiências, actividades pendentes, média das avaliações (todas reais).
+- `teacher`: turmas, estudantes, actividades publicadas, submissões por avaliar, projectos partilhados.
+- `admin`: utilizadores, turmas, projectos, experiências, submissões por avaliar (contagens reais da instituição).
+- `superadmin`: instituições, contas activas, turmas, projectos, experiências (globais).
+
+### `GET /api/reports/overview` — teacher / admin
+- Docente: apenas turmas onde é titular; admin: toda a instituição.
+- `200` → `{ totals: { classes, students, activities, submissions, graded, pending, averageGrade, experiments }, submissionsByStatus, labUsage, classPerformance, recentSubmissions }`
+
+### `GET /api/search?q=` — autenticado
+- `200` → `{ labs: LabMetadata[], materials: Material[], activities: Activity[], projects: ProjectSummary[] }` (resultados filtrados pela instituição; `q` vazio devolve listas vazias)
+
+### `GET /api/notifications` — autenticado
+- `200` → `{ items: [{ id, title, body, type, link, readAt, createdAt }], unreadCount }`
+
+### `POST /api/notifications/read-all` — autenticado
+- `200 { message }`
+
+### `PATCH /api/notifications/:id/read` — autenticado
+- `200 NotificationItem` · `404` notificação de outro utilizador
+
+### `GET /api/labs` — público
+- `200` → `LabMetadata[]` (13 laboratórios: id, area, mode, difficulty, durationMinutes, title, summary, objectives, theory, procedure, formulas, references, parameters)
+
+### `GET /api/labs/:id` — público
+- `200` → `LabMetadata` · `404` laboratório inexistente
+
+### `GET /api/health` — público
+- `200 { status: "ok", timestamp }`
+
+---
+
+## 9. SPA e ficheiros estáticos
+
+- `GET /api/*` desconhecido → `404` JSON.
+- Fora de `/api/*`: a API serve `apps/web/dist` (`@fastify/static`) e faz fallback para `index.html` em rotas SPA (ex.: `/actividades/:id`).

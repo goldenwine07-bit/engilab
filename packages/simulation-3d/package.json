@@ -1,0 +1,24 @@
+{
+  "name": "@engilab/simulation-3d",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "react": ">=19",
+    "three": ">=0.170",
+    "@react-three/fiber": ">=9",
+    "@react-three/drei": ">=10"
+  }
+}
