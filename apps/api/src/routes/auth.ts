@@ -247,6 +247,46 @@ export function registerAuthRoutes(
     return { message: 'Palavra-passe actualizada com sucesso.' }
   })
 
+  app.post('/api/auth/change-email', { preHandler: [app.authenticate] }, async (request) => {
+    const account = getAccount(request)
+    const body = parse(
+      z.object({
+        newEmail: emailSchema,
+        currentPassword: z.string().min(1, 'Informe a palavra-passe actual.'),
+      }),
+      request.body,
+    )
+    const row = get<{ email: string; passwordHash: string }>(
+      db,
+      'SELECT email, password_hash AS passwordHash FROM users WHERE id = ?',
+      account.id,
+    )
+    if (!row || !verifyPassword(body.currentPassword, row.passwordHash)) {
+      throw badRequest('A palavra-passe actual não está correcta.')
+    }
+    if (body.newEmail === row.email) {
+      throw badRequest('O novo e-mail deve ser diferente do e-mail actual.')
+    }
+    const existing = get<{ id: string }>(db, 'SELECT id FROM users WHERE email = ? AND id <> ?', body.newEmail, account.id)
+    if (existing) {
+      throw conflict('Já existe uma conta registada com este e-mail.')
+    }
+    run(db, 'UPDATE users SET email = ? WHERE id = ?', body.newEmail, account.id)
+    // Invalida eventuais pedidos de reposição de palavra-passe emitidos para o e-mail anterior.
+    run(db, 'DELETE FROM password_resets WHERE user_id = ?', account.id)
+    logAudit(db, {
+      institutionId: account.institutionId,
+      actorId: account.id,
+      action: 'auth.change_email',
+      entity: 'user',
+      entityId: account.id,
+      details: { from: row.email, to: body.newEmail },
+    })
+    const user = loadAuthUser(db, account.id)
+    if (!user) throw unauthorized()
+    return { user }
+  })
+
   app.post('/api/auth/forgot-password', async (request): Promise<ForgotPasswordResponse> => {
     const body = parse(z.object({ email: emailSchema }), request.body)
     const message = 'Se existir uma conta com esse e-mail, receberá instruções para redefinir a palavra-passe.'

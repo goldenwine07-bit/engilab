@@ -9,8 +9,8 @@
 - **Erros**: `{ "message": "…", "details"?: { campo: ["…"] } }`.
   - `400` pedido inválido / regra de negócio; `401` sem sessão ou token inválido; `403` sem permissão, conta suspensa, instituição suspensa ou **instituição sem licença activa**; `404` recurso não encontrado (ou de outra instituição); `409` conflito (ex.: e-mail duplicado).
 - **Autenticação**: `Authorization: Bearer <token>`; JWT de 12 h assinado com `JWT_SECRET`, payload `{ sub: <userId> }`.
-- **Licença institucional**: para além de verificar o estado da conta, o `authenticate` consulta a instituição em cada pedido. Se a licença não estiver activa (`license_status = 'active'` e `licensed_until` nula ou ≥ hoje), todas as rotas autenticadas com instituição respondem `403`. O login e o registo por convite aplicam a mesma regra.
-- **Formato das respostas**: a maioria dos endpoints **devolve o objecto ou array directamente** (sem envelope). Excepções: `GET /api/auth/me` e `PATCH /api/auth/me` devolvem `{ user }`; `GET /api/notifications` devolve `{ items, unreadCount }`.
+- **Licença institucional**: para além de verificar o estado da conta, o `authenticate` consulta a instituição em cada pedido. Se a licença não estiver activa (`license_status = 'active'` e `licensed_until` nula ou ≥ hoje), todas as rotas autenticadas com instituição respondem `403`. O login e o registo por convite aplicam a mesma regra. O **superadministrador** é uma conta global (`institution_id` nulo) e está **isento** desta verificação: continua a autenticar-se e a gerir instituições/licenças mesmo que nenhuma instituição tenha licença activa.
+- **Formato das respostas**: a maioria dos endpoints **devolve o objecto ou array directamente** (sem envelope). Excepções: `GET /api/auth/me`, `PATCH /api/auth/me` e `POST /api/auth/change-email` devolvem `{ user }`; `GET /api/notifications` devolve `{ items, unreadCount }`.
 - **Isolamento**: todas as rotas autenticadas com instituição usam `requireInstitution(request)` e filtram por `institution_id`; recursos de outra instituição respondem `404`.
 - **Paginação**: não existe paginação; listas são limitadas internamente (ex.: experiências `limit` até 200; valores por omissão documentados abaixo).
 
@@ -32,7 +32,7 @@ Não existe auto-registo livre. A conta só é criada se existir um **convite pe
 ### `POST /api/auth/login` — público
 **Body**: `{ "email": "email", "password": "string" }`
 - `200` → `{ token, user }`
-- `401` credenciais inválidas · `403` conta suspensa, instituição suspensa ou **instituição sem licença activa**
+- `401` credenciais inválidas · `403` conta suspensa, instituição suspensa ou **instituição sem licença activa** (não se aplica ao superadministrador global, cuja conta não tem instituição)
 
 ### `GET /api/auth/me` — autenticado
 - `200` → `{ user }`
@@ -42,6 +42,11 @@ Não existe auto-registo livre. A conta só é criada se existir um **convite pe
 
 ### `POST /api/auth/change-password` — autenticado
 **Body**: `{ "currentPassword": "string", "newPassword": "string (8–72)" }` → `200 { message }` · `400` palavra-passe actual incorrecta
+
+### `POST /api/auth/change-email` — autenticado
+Altera o e-mail de acesso do próprio utilizador (inclui o superadministrador). Exige a palavra-passe actual; o novo e-mail é normalizado para minúsculas. O JWT actual mantém-se válido (o `subject` é o `id` do utilizador), mas o login passa a ser feito com o novo e-mail; eventuais pedidos de reposição de palavra-passe pendentes para o e-mail anterior são invalidados.
+**Body**: `{ "newEmail": "email", "currentPassword": "string" }`
+- `200` → `{ user }` (já com o novo e-mail) · `400` palavra-passe actual incorrecta, e-mail inválido ou igual ao actual · `409` já existe conta com esse e-mail
 
 ### `POST /api/auth/forgot-password` — público
 **Body**: `{ "email": "email" }` → `200 { message, resetToken? }` (`resetToken` só é incluído quando `EXPOSE_RESET_TOKENS=true`, ou seja, fora de produção; **não há envio real de e-mail**).

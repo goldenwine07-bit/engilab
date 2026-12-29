@@ -29,7 +29,7 @@
 
 | Grupo | Endpoints críticos |
 |-------|-------------------|
-| Auth | `POST /api/auth/register` (só por convite), `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/auth/me`, `POST /api/auth/change-password`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` |
+| Auth | `POST /api/auth/register` (só por convite), `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/auth/me`, `POST /api/auth/change-password`, `POST /api/auth/change-email`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` |
 | Instituições | `GET /api/public/institutions` (activas e licenciadas), `GET /api/institution`, `PATCH /api/institution`, `GET /api/institutions`, `POST /api/institutions`, `PATCH /api/institutions/:id` (licença) |
 | Utilizadores | `GET /api/users`, `POST /api/users` (cria convite de docente/director, não conta), `PATCH /api/users/:id` (sem alteração de perfil) |
 | Convites | `GET /api/invitations`, `DELETE /api/invitations/:id` |
@@ -47,7 +47,7 @@
 
 - **Autorização no servidor**: Cada rota usa `requireInstitution(request)` ou `roleGuard(role)` para validar que o utilizador pertence à instituição correcta.
 - **Modelo de contas fechado**: não há auto-registo. O director institucional convida docentes/directores (`POST /api/users` → `Invitation`); o professor titular adiciona estudantes à turma (`POST /api/classes/:id/students` → inscrição directa se já existir conta, ou convite ligado à turma). A conta só é criada em `POST /api/auth/register` com o e-mail convidado; papel, instituição e turma vêm do convite. O perfil é imutável após a criação.
-- **Licenças institucionais**: o superadministrador concede/revoga a licença em `institutions` (`license_status`, `licensed_until`, `licensed_at`). O `authenticate` e o login verificam a licença em cada pedido; sem licença activa, a instituição não pode ter contas, convites, registos nem acesso (`403`). A criação de instituição (`POST /api/institutions`) concede automaticamente licença activa (com prazo opcional).
+- **Licenças institucionais**: o superadministrador concede/revoga a licença em `institutions` (`license_status`, `licensed_until`, `licensed_at`). O `authenticate` e o login verificam a licença em cada pedido; sem licença activa, a instituição não pode ter contas, convites, registos nem acesso (`403`). A criação de instituição (`POST /api/institutions`) concede automaticamente licença activa (com prazo opcional). O superadministrador é uma conta global (`institution_id` nulo), pelo que as verificações de licença não se lhe aplicam; pode alterar o próprio e-mail em `POST /api/auth/change-email` (com confirmação da palavra-passe actual) e a palavra-passe em `POST /api/auth/change-password`.
 - **Row Level Security (Supabase)**: Migração `0002_rls.sql` define políticas por instituição/perfil; `0003_licenses_invitations.sql` acrescenta as colunas de licença, a tabela `invitations` com RLS, o trigger `handle_new_user` por convite e o bloqueio total quando a licença não está activa.
 - **Triggers de guarda**: Impedem alteração de `institution_id`, `owner_id`, `author_id`, `user_id`, `student_id`, `activity_id`, `class_id` após criação.
 - **Palavras-passe**: Hash scrypt via `apps/api/src/security.ts`; nunca guardadas em texto plano.

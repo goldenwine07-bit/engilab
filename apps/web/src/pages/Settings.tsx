@@ -64,7 +64,7 @@ function ProfileForm({ user }: { user: AuthUser }) {
               autoComplete="name"
             />
           </Field>
-          <Field label="Endereço de e-mail" htmlFor="settings-email" hint="O e-mail de acesso não pode ser alterado nesta página.">
+          <Field label="Endereço de e-mail" htmlFor="settings-email" hint="Para alterar o e-mail de acesso, utilize o bloco «E-mail de acesso», abaixo.">
             <Input id="settings-email" value={user.email} disabled readOnly />
           </Field>
         </div>
@@ -178,6 +178,96 @@ function PasswordForm() {
   )
 }
 
+function EmailForm({ user }: { user: AuthUser }) {
+  const { updateUser } = useAuth()
+  const toast = useToast()
+  const [newEmail, setNewEmail] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setError(null)
+    const email = newEmail.trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError('Informe um endereço de e-mail válido.')
+      return
+    }
+    if (email === user.email) {
+      setError('O novo e-mail deve ser diferente do e-mail actual.')
+      return
+    }
+    if (!currentPassword) {
+      setError('Informe a palavra-passe actual para confirmar a alteração.')
+      return
+    }
+    setSaving(true)
+    try {
+      const result = await api<{ user: AuthUser }>('/api/auth/change-email', {
+        method: 'POST',
+        body: { newEmail: email, currentPassword },
+      })
+      updateUser(result.user)
+      setNewEmail('')
+      setCurrentPassword('')
+      toast.success('E-mail de acesso actualizado. Utilize o novo e-mail nos próximos inícios de sessão.')
+    } catch (err) {
+      setError(errorMessage(err, 'Não foi possível alterar o e-mail de acesso.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Card className="p-5">
+      <CardHeader
+        title="E-mail de acesso"
+        description="Altere o endereço de e-mail utilizado para iniciar sessão. A alteração exige a confirmação da palavra-passe actual."
+        icon={<Mail size={19} className="text-slate-400" aria-hidden="true" />}
+      />
+      <form onSubmit={submit} className="mt-5 space-y-4" noValidate>
+        {error && <Alert tone="error">{error}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="E-mail actual" htmlFor="settings-current-email">
+            <Input id="settings-current-email" value={user.email} disabled readOnly />
+          </Field>
+          <Field label="Novo e-mail de acesso" htmlFor="settings-new-email" required hint="Passará a ser o e-mail utilizado no login.">
+            <Input
+              id="settings-new-email"
+              type="email"
+              value={newEmail}
+              onChange={(event) => setNewEmail(event.target.value)}
+              placeholder="nome@instituicao.ac.mz"
+              autoComplete="email"
+              disabled={saving}
+              maxLength={254}
+            />
+          </Field>
+        </div>
+        <Field label="Palavra-passe actual" htmlFor="settings-email-password" required hint="Confirma que a alteração é feita por si.">
+          <Input
+            id="settings-email-password"
+            type="password"
+            value={currentPassword}
+            onChange={(event) => setCurrentPassword(event.target.value)}
+            autoComplete="current-password"
+            disabled={saving}
+          />
+        </Field>
+        <Button
+          type="submit"
+          loading={saving}
+          disabled={!newEmail.trim() || !currentPassword}
+          icon={<Mail size={15} />}
+        >
+          Alterar e-mail
+        </Button>
+      </form>
+    </Card>
+  )
+}
+
 export function Settings() {
   const { user } = useAuth()
   if (!user) return null
@@ -193,6 +283,7 @@ export function Settings() {
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-6">
           <ProfileForm key={user.name} user={user} />
+          <EmailForm user={user} />
           <PasswordForm />
         </div>
 

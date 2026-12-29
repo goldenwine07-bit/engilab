@@ -203,13 +203,50 @@ test('autenticação: login, perfil, registo, alteração e recuperação de pal
   assert.equal(reused.statusCode, 400)
   const afterReset = await login(app, 'novo@ispt.ac.mz', 'OutraPassword#2026')
 
+  // Alteração do e-mail de acesso (exige a palavra-passe actual)
+  const wrongEmailPassword = await call(app, 'POST', '/api/auth/change-email', {
+    token: afterReset.token,
+    payload: { newEmail: 'novo.alterado@ispt.ac.mz', currentPassword: 'Errada#2026' },
+  })
+  assert.equal(wrongEmailPassword.statusCode, 400)
+
+  const sameEmail = await call(app, 'POST', '/api/auth/change-email', {
+    token: afterReset.token,
+    payload: { newEmail: 'novo@ispt.ac.mz', currentPassword: 'OutraPassword#2026' },
+  })
+  assert.equal(sameEmail.statusCode, 400)
+
+  const duplicateEmail = await call(app, 'POST', '/api/auth/change-email', {
+    token: afterReset.token,
+    payload: { newEmail: 'estudante@uem.ac.mz', currentPassword: 'OutraPassword#2026' },
+  })
+  assert.equal(duplicateEmail.statusCode, 409)
+
+  const changedEmail = await call(app, 'POST', '/api/auth/change-email', {
+    token: afterReset.token,
+    payload: { newEmail: 'Novo.Alterado@ISPT.ac.mz', currentPassword: 'OutraPassword#2026' },
+  })
+  assert.equal(changedEmail.statusCode, 200, changedEmail.body)
+  assert.equal((changedEmail.json() as { user: AuthUser }).user.email, 'novo.alterado@ispt.ac.mz')
+  // O e-mail antigo deixa de funcionar; o novo e a sessão existente continuam válidos
+  assert.equal(
+    (await call(app, 'POST', '/api/auth/login', { payload: { email: 'novo@ispt.ac.mz', password: 'OutraPassword#2026' } })).statusCode,
+    401,
+  )
+  await login(app, 'novo.alterado@ispt.ac.mz', 'OutraPassword#2026')
+  const meAfterEmail = await call(app, 'GET', '/api/auth/me', { token: afterReset.token })
+  assert.equal(meAfterEmail.statusCode, 200)
+  assert.equal((meAfterEmail.json() as { user: AuthUser }).user.email, 'novo.alterado@ispt.ac.mz')
+
   // Conta suspensa não pode iniciar sessão
   const suspend = await call(app, 'PATCH', `/api/users/${afterReset.user.id}`, {
     token: isptAdmin.token,
     payload: { status: 'suspended' },
   })
   assert.equal(suspend.statusCode, 200)
-  const suspendedLogin = await call(app, 'POST', '/api/auth/login', { payload: { email: 'novo@ispt.ac.mz', password: 'OutraPassword#2026' } })
+  const suspendedLogin = await call(app, 'POST', '/api/auth/login', {
+    payload: { email: 'novo.alterado@ispt.ac.mz', password: 'OutraPassword#2026' },
+  })
   assert.equal(suspendedLogin.statusCode, 403)
   const suspendedSession = await call(app, 'GET', '/api/auth/me', { token: afterReset.token })
   assert.equal(suspendedSession.statusCode, 401)
@@ -1036,6 +1073,23 @@ test('licenças institucionais: sem licença activa não há login, contas, conv
   // Instituição sem licença não aparece na lista pública
   const publicList = (await call(app, 'GET', '/api/public/institutions')).json() as { slug: string }[]
   assert.deepEqual(publicList.map((item) => item.slug), ['ispt'])
+  // O superadministrador é uma conta global (sem instituição): não depende de licenças
+  const superNoLicense = await login(app, 'superadmin@engilab.app')
+  assert.equal(superNoLicense.user.institutionId, null)
+  assert.equal(superNoLicense.user.institution, null)
+  assert.equal((await call(app, 'GET', '/api/institutions', { token: superNoLicense.token })).statusCode, 200)
+  // O superadministrador pode alterar o seu próprio e-mail de acesso e entrar com ele
+  const superNewEmail = await call(app, 'POST', '/api/auth/change-email', {
+    token: superNoLicense.token,
+    payload: { newEmail: 'dono@engilab.app', currentPassword: DEMO_PASSWORD },
+  })
+  assert.equal(superNewEmail.statusCode, 200, superNewEmail.body)
+  assert.equal((superNewEmail.json() as { user: AuthUser }).user.email, 'dono@engilab.app')
+  await login(app, 'dono@engilab.app', DEMO_PASSWORD)
+  assert.equal(
+    (await call(app, 'POST', '/api/auth/login', { payload: { email: 'superadmin@engilab.app', password: DEMO_PASSWORD } })).statusCode,
+    401,
+  )
   // ISPT não é afectada
   assert.equal((await call(app, 'GET', '/api/auth/me', { token: isptAdmin.token })).statusCode, 200)
   assert.equal((await call(app, 'POST', '/api/users', { token: isptAdmin.token, payload: { name: 'Docente ISPT', email: 'novo.docente@ispt.ac.mz', role: 'teacher' } })).statusCode, 201)

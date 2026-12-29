@@ -129,10 +129,11 @@ Existem três migrações em `supabase/migrations/`:
 | Método | Endpoint | Descrição |
 |--------|----------|-----------|
 | `POST` | `/api/auth/register` | Registo **apenas com convite pendente** para o e-mail (papel/instituição/turma vêm do convite); devolve `{token,user}` |
-| `POST` | `/api/auth/login` | Login (retorna JWT; `403` se conta/instituição suspensa ou **sem licença activa**) |
+| `POST` | `/api/auth/login` | Login (retorna JWT; `403` se conta/instituição suspensa ou **sem licença activa** — o superadmin global está isento) |
 | `GET` | `/api/auth/me` | Perfil do utilizador autenticado |
 | `PATCH` | `/api/auth/me` | Actualizar nome |
 | `POST` | `/api/auth/change-password` | Alterar palavra-passe |
+| `POST` | `/api/auth/change-email` | Alterar o próprio e-mail de acesso (exige a palavra-passe actual); devolve `{user}` |
 | `POST` | `/api/auth/forgot-password` | Solicitar reposição (token devolvido em dev) |
 | `POST` | `/api/auth/reset-password` | Repor palavra-passe (dev) |
 | `GET` | `/api/dashboard` | Dados do dashboard (contagens reais) |
@@ -158,6 +159,7 @@ Existem três migrações em `supabase/migrations/`:
 > **Contratos principais**:
 > - `GET /api/auth/me` → `{user}`
 > - `PATCH /api/auth/me {name}` → `{user}`
+> - `POST /api/auth/change-email {newEmail,currentPassword}` → `{user}`; `400` palavra-passe incorrecta, e-mail inválido ou igual ao actual; `409` e-mail já registado; o login passa a usar o novo e-mail e a sessão actual mantém-se válida
 > - `POST /api/auth/register {name,email,password}` → 201 `{token,user}`; `403` sem convite pendente ou sem licença; `409` e-mail já registado
 > - `POST /api/users {name,email,role:'teacher'|'admin'}` (director institucional) → 201 `Invitation`; `400` para `student`/`superadmin`; `409` e-mail já existente ou convite pendente
 > - `PATCH /api/users/:id {name?,status?,password?}` (director institucional/superadmin) → `UserRow`; mudar `role` → `400`
@@ -183,7 +185,13 @@ A página de login (`/login`) apresenta **apenas três botões de conta demo** �
 | **Professor** · UEM | `docente@uem.ac.mz` | professor |
 | **Director institucional** · UEM | `admin@uem.ac.mz` | director institucional (`role: admin`) |
 
-> O superadministrador (`superadmin@engilab.app`) e as restantes contas do seed existem na base de dados mas **não são apresentados na página inicial**; podem ser usados escrevendo o e-mail manualmente.
+> O superadministrador (`superadmin@engilab.app`, palavra-passe `EngiLab#2026`) e as restantes contas do seed existem na base de dados mas **não são apresentados na página inicial**; podem ser usados escrevendo o e-mail manualmente. A conta de superadministrador é **global** (não pertence a nenhuma instituição) e por isso **não depende de nenhuma licença institucional**: entra mesmo que todas as instituições estejam sem licença.
+>
+> **Como entrar como superadministrador e trocar os dados de acesso**: em `/login`, escreva `superadmin@engilab.app` e `EngiLab#2026` → «Entrar na plataforma». Depois abra **Configurações** (`/configuracoes`), onde estão disponíveis para qualquer conta:
+> - **«E-mail de acesso»** — indique o novo e-mail e a palavra-passe actual → «Alterar e-mail». O login passa a ser feito com o novo e-mail (a sessão actual mantém-se válida).
+> - **«Palavra-passe»** — palavra-passe actual, nova palavra-passe e confirmação → «Alterar palavra-passe».
+>
+> O superadministrador pode assim passar a usar o seu próprio e-mail e a sua própria palavra-passe sem intervenção técnica.
 
 ### Contas do seed (10) — palavra-passe `EngiLab#2026`
 

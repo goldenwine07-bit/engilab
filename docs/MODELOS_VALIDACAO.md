@@ -18,7 +18,7 @@ z.string()
 
 - Trim + lowercase automático
 - Validação regex básica de e-mail
-- Usado em: register, login, forgot/reset, POST /api/users (convite), POST /api/classes/:id/students
+- Usado em: register, login, forgot/reset, change-email, POST /api/users (convite), POST /api/classes/:id/students
 
 ### 1.2. Palavra-passe (`passwordSchema`)
 
@@ -75,6 +75,7 @@ z.string().trim()
 ### 1.7. Payloads específicos notáveis
 
 - **`POST /api/auth/register`**: `name`, `email`, `password` (sem `institutionId` nem `role` — vêm do convite pendente para o e-mail; sem convite → `403`)
+- **`POST /api/auth/change-email`**: `newEmail` (`emailSchema`), `currentPassword` (string, obrigatório) — confirmação da palavra-passe actual; o e-mail é normalizado para minúsculas
 - **`POST /api/users`** (convite de docente/director): `name`, `email`, `role` (string; apenas `'teacher'` ou `'admin'`; `'student'` → `400` com indicação para adicionar na turma)
 - **`POST /api/classes/:id/students`**: `email`, `name` (opcional; obrigatório quando o e-mail ainda não tem conta, para criar o convite de estudante)
 - **`PATCH /api/users/:id`**: `name?`, `status?` (`active|suspended`), `password?`; `role` diferente do actual → `400`
