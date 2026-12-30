@@ -27,6 +27,7 @@ export interface AppConfig {
   host: string
   jwtSecret: string
   dbPath: string
+  uploadsDir: string
   webDist: string
   nodeEnv: string
   exposeResetTokens: boolean
@@ -53,12 +54,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ? rawWebDist
       : resolve(repoRoot, rawWebDist)
     : join(repoRoot, 'apps', 'web', 'dist')
+  const rawUploadsDir = env.UPLOADS_DIR?.trim()
+  const uploadsDir = rawUploadsDir
+    ? isAbsolute(rawUploadsDir)
+      ? rawUploadsDir
+      : resolve(repoRoot, rawUploadsDir)
+    : join(apiDir, 'data', 'uploads')
 
   return {
     port: Number(env.PORT ?? 3333),
     host: env.HOST ?? '0.0.0.0',
     jwtSecret: env.JWT_SECRET?.trim() || 'engilab-dev-secret-altere-em-producao',
     dbPath,
+    uploadsDir,
     webDist,
     nodeEnv,
     exposeResetTokens: parseBoolean(env.EXPOSE_RESET_TOKENS, nodeEnv !== 'production'),

@@ -21,6 +21,7 @@ import { ActivityDetail } from './pages/ActivityDetail'
 import { Reports } from './pages/Reports'
 import { Administration } from './pages/Administration'
 import { Institutions } from './pages/Institutions'
+import { PlatformUsers } from './pages/PlatformUsers'
 import { Settings } from './pages/Settings'
 import { SearchPage } from './pages/SearchPage'
 import { NotFound } from './pages/NotFound'
@@ -81,6 +82,14 @@ export function App() {
               element={
                 <RequireRole roles={['superadmin']}>
                   <Institutions />
+                </RequireRole>
+              }
+            />
+            <Route
+              path="/utilizadores"
+              element={
+                <RequireRole roles={['superadmin']}>
+                  <PlatformUsers />
                 </RequireRole>
               }
             />

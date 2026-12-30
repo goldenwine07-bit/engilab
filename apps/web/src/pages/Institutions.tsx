@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Building2,
   Calendar,
@@ -585,6 +586,12 @@ export function Institutions() {
                   >
                     {institution.licenseActive ? 'Revogar licença' : 'Conceder licença'}
                   </Button>
+                  <Link
+                    to={`/utilizadores?instituicao=${institution.id}`}
+                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
+                  >
+                    <Users size={14} aria-hidden="true" /> Utilizadores
+                  </Link>
                   <Button variant="secondary" size="sm" onClick={() => setEditing(institution)} icon={<Pencil size={14} />}>
                     Editar
                   </Button>

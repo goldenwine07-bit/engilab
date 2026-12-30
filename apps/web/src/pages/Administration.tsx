@@ -21,7 +21,6 @@ import {
   formatDate,
   formatDateOnly,
   formatDateTime,
-  initials,
   type Course,
   type EntityStatus,
   type InstitutionInfo,
@@ -33,6 +32,7 @@ import { useToast } from '../contexts/ToastContext'
 import { api, errorMessage } from '../lib/api'
 import { useApi } from '../lib/useApi'
 import { ROLE_TONE, type UserRow } from '../lib/presentation'
+import { Avatar } from '../components/Avatar'
 import {
   Alert,
   Badge,
@@ -419,9 +419,7 @@ function UsersTab({
                   <tr key={item.id} className="transition hover:bg-slate-50/70">
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-xs font-bold text-slate-600">
-                          {initials(item.name)}
-                        </span>
+                        <Avatar name={item.name} src={item.avatarUrl} size="sm" tone="slate" rounded="xl" />
                         <div className="min-w-0">
                           <p className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-800">
                             {item.name}

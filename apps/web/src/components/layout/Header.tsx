@@ -10,9 +10,10 @@ import {
   Settings,
   X,
 } from 'lucide-react'
-import { PLAN_LABELS, ROLE_LABELS, initials, timeAgo, type NotificationsResponse } from '@engilab/shared'
+import { PLAN_LABELS, ROLE_LABELS, timeAgo, type NotificationsResponse } from '@engilab/shared'
 import { useAuth } from '../../contexts/AuthContext'
 import { api } from '../../lib/api'
+import { Avatar } from '../Avatar'
 import { Spinner } from '../ui'
 
 const PAGE_TITLES: { prefix: string; section: string; title: string }[] = [
@@ -279,9 +280,7 @@ export function Header({ onMenuClick }: { onMenuClick: () => void }) {
               aria-label="Menu do utilizador"
               aria-expanded={userMenuOpen}
             >
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-100 text-sm font-bold text-emerald-700">
-                {initials(user?.name ?? 'U')}
-              </span>
+              <Avatar name={user?.name ?? 'Utilizador'} src={user?.avatarUrl} size="sm" />
               <span className="hidden text-left sm:block">
                 <span className="block max-w-36 truncate text-sm font-semibold text-slate-800">{user?.name}</span>
                 <span className="block text-[11px] text-slate-400">{user ? ROLE_LABELS[user.role] : ''}</span>
@@ -291,13 +290,16 @@ export function Header({ onMenuClick }: { onMenuClick: () => void }) {
 
             {userMenuOpen && (
               <div className="animate-scale-in absolute right-0 top-full z-40 mt-2 w-64 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/10">
-                <div className="border-b border-slate-100 px-4 py-3">
-                  <p className="truncate text-sm font-semibold text-slate-900">{user?.name}</p>
-                  <p className="truncate text-xs text-slate-500">{user?.email}</p>
-                  <p className="mt-1 text-[11px] text-slate-400">
-                    {user?.institution?.name ?? 'Sem instituição'}
-                    {user?.institution ? ` · ${PLAN_LABELS[user.institution.plan]}` : ''}
-                  </p>
+                <div className="flex items-center gap-2.5 border-b border-slate-100 px-4 py-3">
+                  <Avatar name={user?.name ?? 'Utilizador'} src={user?.avatarUrl} size="md" />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-900">{user?.name}</p>
+                    <p className="truncate text-xs text-slate-500">{user?.email}</p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {user?.institution?.name ?? 'Sem instituição'}
+                      {user?.institution ? ` · ${PLAN_LABELS[user.institution.plan]}` : ''}
+                    </p>
+                  </div>
                 </div>
                 <div className="p-1.5">
                   <Link

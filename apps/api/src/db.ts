@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
   created_at TEXT NOT NULL,
-  last_login_at TEXT
+  last_login_at TEXT,
+  avatar_url TEXT
 );
 
 CREATE TABLE IF NOT EXISTS classes (
@@ -238,6 +239,11 @@ export function migrate(db: Db): void {
     db.exec('ALTER TABLE institutions ADD COLUMN licensed_at TEXT')
     // As instituições já existentes recebem licença activa sem prazo para não perderem acesso.
     db.exec("UPDATE institutions SET license_status = 'active', licensed_at = created_at WHERE license_status = 'inactive'")
+  }
+  // Migração aditiva para bases de dados criadas antes das fotos de perfil.
+  const userColumns = all<{ name: string }>(db, 'PRAGMA table_info(users)').map((column) => column.name)
+  if (!userColumns.includes('avatar_url')) {
+    db.exec('ALTER TABLE users ADD COLUMN avatar_url TEXT')
   }
 }
 

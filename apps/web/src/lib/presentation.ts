@@ -8,6 +8,7 @@ export interface UserRow {
   role: Role
   name: string
   email: string
+  avatarUrl: string | null
   status: EntityStatus
   createdAt: string
   lastLoginAt: string | null

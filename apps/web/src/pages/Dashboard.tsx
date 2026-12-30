@@ -118,7 +118,8 @@ const QUICK_ACTIONS: Record<Role, QuickAction[]> = {
     { to: '/materiais', label: 'Materiais', description: 'Biblioteca da instituição', icon: BookOpen },
   ],
   superadmin: [
-    { to: '/instituicoes', label: 'Instituições', description: 'Registar e gerir instituições', icon: Building2 },
+    { to: '/instituicoes', label: 'Instituições', description: 'Registar, licenciar e gerir instituições', icon: Building2 },
+    { to: '/utilizadores', label: 'Utilizadores', description: 'Gerir e recuperar contas de todas as instituições', icon: Users },
     { to: '/laboratorios', label: 'Catálogo de laboratórios', description: '13 simuladores disponíveis', icon: FlaskConical },
     { to: '/configuracoes', label: 'Configurações', description: 'Perfil e segurança da conta', icon: User },
   ],
@@ -185,7 +186,7 @@ export function Dashboard() {
               {isStudent
                 ? 'Continue a explorar os laboratórios virtuais, registe experiências nos seus projectos e mantenha as actividades em dia.'
                 : user.role === 'superadmin'
-                  ? 'Acompanhe as instituições registadas na plataforma e a actividade global do EngiLab.'
+                  ? 'Acompanhe as instituições registadas, gerir contas e recuperar acessos em toda a plataforma EngiLab.'
                   : 'Acompanhe turmas, submissões e o progresso dos estudantes num só lugar.'}
             </p>
             <p className="mt-3 text-xs text-slate-400">{formatLongDate(new Date().toISOString())}</p>

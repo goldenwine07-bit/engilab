@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import type {
   ActivityDetail,
@@ -14,6 +17,7 @@ import type {
   LoginResponse,
   Material,
   NotificationsResponse,
+  PlatformUser,
   ProjectDetail,
   ReportsOverview,
   SearchResults,
@@ -23,9 +27,25 @@ import { buildApp } from '../src/app.ts'
 const DEMO_PASSWORD = 'EngiLab#2026'
 
 async function setup(): Promise<FastifyInstance> {
-  const { app } = await buildApp({ dbPath: ':memory:', seed: true, exposeResetTokens: true })
+  const uploadsDir = mkdtempSync(join(tmpdir(), 'engilab-uploads-'))
+  const { app } = await buildApp({ dbPath: ':memory:', seed: true, exposeResetTokens: true, uploadsDir })
+  app.addHook('onClose', async () => {
+    rmSync(uploadsDir, { recursive: true, force: true })
+  })
   await app.ready()
   return app
+}
+
+function multipartFile(field: string, filename: string, contentType: string, data: Buffer) {
+  const boundary = `----engilab${Math.random().toString(16).slice(2)}`
+  const header = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n`,
+  )
+  const footer = Buffer.from(`\r\n--${boundary}--\r\n`)
+  return {
+    headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    payload: Buffer.concat([header, data, footer]),
+  }
 }
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE'
@@ -252,6 +272,117 @@ test('autenticação: login, perfil, registo, alteração e recuperação de pal
   assert.equal(suspendedSession.statusCode, 401)
 })
 
+test('foto de perfil: carregar, substituir, servir, listar e remover', async (t) => {
+  const app = await setup()
+  t.after(() => app.close())
+
+  const student = await login(app, 'estudante@uem.ac.mz')
+  const teacher = await login(app, 'docente@uem.ac.mz')
+  const admin = await login(app, 'admin@uem.ac.mz')
+  assert.equal(student.user.avatarUrl, null)
+
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  )
+
+  // Sem sessão não é possível carregar
+  const unauthForm = multipartFile('photo', 'avatar.png', 'image/png', png)
+  const unauth = await app.inject({
+    method: 'POST',
+    url: '/api/auth/me/photo',
+    headers: unauthForm.headers,
+    payload: unauthForm.payload,
+  })
+  assert.equal(unauth.statusCode, 401)
+
+  // Conteúdo que não é imagem é rejeitado, mesmo com nome/MIME de PNG
+  const fakeForm = multipartFile('photo', 'avatar.png', 'image/png', Buffer.from('isto nao e uma imagem'))
+  const fake = await app.inject({
+    method: 'POST',
+    url: '/api/auth/me/photo',
+    headers: { ...fakeForm.headers, authorization: `Bearer ${student.token}` },
+    payload: fakeForm.payload,
+  })
+  assert.equal(fake.statusCode, 400, fake.body)
+  assert.match((fake.json() as { message: string }).message, /JPG, PNG ou WebP/)
+
+  // Carregar PNG válido
+  const uploadForm = multipartFile('photo', 'avatar.png', 'image/png', png)
+  const uploaded = await app.inject({
+    method: 'POST',
+    url: '/api/auth/me/photo',
+    headers: { ...uploadForm.headers, authorization: `Bearer ${student.token}` },
+    payload: uploadForm.payload,
+  })
+  assert.equal(uploaded.statusCode, 200, uploaded.body)
+  const uploadedUser = (uploaded.json() as { user: AuthUser }).user
+  assert.ok(uploadedUser.avatarUrl)
+  assert.match(uploadedUser.avatarUrl, /^\/uploads\/avatars\/[0-9a-f-]+\.png$/)
+
+  // A imagem é servida publicamente com o tipo e os bytes correctos
+  const served = await call(app, 'GET', uploadedUser.avatarUrl)
+  assert.equal(served.statusCode, 200)
+  assert.equal(served.headers['content-type'], 'image/png')
+  assert.equal(served.headers['x-content-type-options'], 'nosniff')
+  assert.deepEqual(served.rawPayload, png)
+
+  // /api/auth/me e novo login devolvem o URL da foto
+  const me = await call(app, 'GET', '/api/auth/me', { token: student.token })
+  assert.equal((me.json() as { user: AuthUser }).user.avatarUrl, uploadedUser.avatarUrl)
+  assert.equal((await login(app, 'estudante@uem.ac.mz')).user.avatarUrl, uploadedUser.avatarUrl)
+
+  // Visível para a administração e para o docente da turma
+  const users = await call(app, 'GET', '/api/users', { token: admin.token })
+  const listed = (users.json() as { id: string; avatarUrl: string | null }[]).find((item) => item.id === student.user.id)
+  assert.equal(listed?.avatarUrl, uploadedUser.avatarUrl)
+  const classDetail = await call(app, 'GET', '/api/classes/class-uem-circuitos', { token: teacher.token })
+  const enrolled = (classDetail.json() as ClassDetail).students.find((item) => item.id === student.user.id)
+  assert.equal(enrolled?.avatarUrl, uploadedUser.avatarUrl)
+
+  // Substituir por JPEG remove o ficheiro antigo
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('engilab-jpeg')])
+  const replaceForm = multipartFile('photo', 'avatar.jpg', 'image/jpeg', jpeg)
+  const replaced = await app.inject({
+    method: 'POST',
+    url: '/api/auth/me/photo',
+    headers: { ...replaceForm.headers, authorization: `Bearer ${student.token}` },
+    payload: replaceForm.payload,
+  })
+  assert.equal(replaced.statusCode, 200, replaced.body)
+  const replacedUrl = (replaced.json() as { user: AuthUser }).user.avatarUrl
+  assert.ok(replacedUrl)
+  assert.notEqual(replacedUrl, uploadedUser.avatarUrl)
+  assert.match(replacedUrl, /\.jpg$/)
+  assert.equal((await call(app, 'GET', uploadedUser.avatarUrl)).statusCode, 404)
+  const servedJpeg = await call(app, 'GET', replacedUrl)
+  assert.equal(servedJpeg.statusCode, 200)
+  assert.equal(servedJpeg.headers['content-type'], 'image/jpeg')
+
+  // Acima de 2 MB é rejeitado com 413 e a foto anterior mantém-se
+  const big = Buffer.concat([png, Buffer.alloc(2 * 1024 * 1024)])
+  const bigForm = multipartFile('photo', 'grande.png', 'image/png', big)
+  const tooBig = await app.inject({
+    method: 'POST',
+    url: '/api/auth/me/photo',
+    headers: { ...bigForm.headers, authorization: `Bearer ${student.token}` },
+    payload: bigForm.payload,
+  })
+  assert.equal(tooBig.statusCode, 413, tooBig.body)
+  assert.match((tooBig.json() as { message: string }).message, /2 MB/)
+  const meAfterBig = await call(app, 'GET', '/api/auth/me', { token: student.token })
+  assert.equal((meAfterBig.json() as { user: AuthUser }).user.avatarUrl, replacedUrl)
+
+  // Remover foto apaga o ficheiro e limpa o perfil
+  const removed = await call(app, 'DELETE', '/api/auth/me/photo', { token: student.token })
+  assert.equal(removed.statusCode, 200)
+  assert.equal((removed.json() as { user: AuthUser }).user.avatarUrl, null)
+  assert.equal((await call(app, 'GET', replacedUrl)).statusCode, 404)
+  // Repetir a remoção é inofensivo
+  const removedAgain = await call(app, 'DELETE', '/api/auth/me/photo', { token: student.token })
+  assert.equal(removedAgain.statusCode, 200)
+})
+
 test('permissões por perfil e gestão de instituições pelo superadministrador', async (t) => {
   const app = await setup()
   t.after(() => app.close())
@@ -350,6 +481,259 @@ test('permissões por perfil e gestão de instituições pelo superadministrador
   // Instituição suspensa não aparece nas públicas
   const publicAfter = await call(app, 'GET', '/api/public/institutions')
   assert.ok(!(publicAfter.json() as { slug: string }[]).some((item) => item.slug === 'up-maputo'))
+})
+
+test('superadministrador gere contas de todas as instituições e recupera acessos', async (t) => {
+  const app = await setup()
+  t.after(() => app.close())
+
+  const superadmin = await login(app, 'superadmin@engilab.app')
+  const uemAdmin = await login(app, 'admin@uem.ac.mz')
+  const uemTeacher = await login(app, 'docente@uem.ac.mz')
+  const uemStudent = await login(app, 'estudante@uem.ac.mz')
+  const isptStudent = await login(app, 'estudante@ispt.ac.mz')
+
+  // A gestão global de utilizadores está reservada ao superadministrador
+  for (const token of [uemAdmin.token, uemTeacher.token, uemStudent.token]) {
+    assert.equal((await call(app, 'GET', '/api/platform/users', { token })).statusCode, 403)
+    assert.equal(
+      (await call(app, 'PATCH', '/api/platform/users/usr-teacher-uem', { token, payload: { name: 'Alterado' } })).statusCode,
+      403,
+    )
+    assert.equal(
+      (
+        await call(app, 'POST', '/api/platform/users', {
+          token,
+          payload: {
+            institutionId: 'inst-uem',
+            role: 'teacher',
+            name: 'Intruso',
+            email: 'intruso@uem.ac.mz',
+            password: 'Password#2026',
+          },
+        })
+      ).statusCode,
+      403,
+    )
+  }
+  assert.equal((await call(app, 'GET', '/api/platform/users')).statusCode, 401)
+
+  // Lista todas as contas institucionais (UEM e ISPT), sem o próprio superadmin
+  const allRes = await call(app, 'GET', '/api/platform/users', { token: superadmin.token })
+  assert.equal(allRes.statusCode, 200, allRes.body)
+  const allUsers = allRes.json() as PlatformUser[]
+  assert.equal(allUsers.length, 9)
+  assert.equal(allUsers.filter((item) => item.institutionSlug === 'uem').length, 6)
+  assert.equal(allUsers.filter((item) => item.institutionSlug === 'ispt').length, 3)
+  assert.ok(allUsers.every((item) => item.role !== 'superadmin'))
+  assert.ok(allUsers.every((item) => item.institutionName.length > 0))
+
+  // Filtros por instituição, perfil e pesquisa
+  const isptUsers = await call(app, 'GET', '/api/platform/users?institutionId=inst-ispt', { token: superadmin.token })
+  assert.equal((isptUsers.json() as PlatformUser[]).length, 3)
+  assert.ok((isptUsers.json() as PlatformUser[]).every((item) => item.institutionId === 'inst-ispt'))
+  const teachers = await call(app, 'GET', '/api/platform/users?role=teacher', { token: superadmin.token })
+  assert.equal((teachers.json() as PlatformUser[]).length, 3)
+  const search = await call(app, 'GET', '/api/platform/users?q=sofia', { token: superadmin.token })
+  const sofia = search.json() as PlatformUser[]
+  assert.equal(sofia.length, 1)
+  assert.equal(sofia[0]?.email, 'docente@ispt.ac.mz')
+  assert.equal(
+    (await call(app, 'GET', '/api/platform/users?role=superadmin', { token: superadmin.token })).statusCode,
+    400,
+  )
+
+  // Recuperar o acesso de uma instituição: criar directamente uma nova directora institucional no ISPT
+  const created = await call(app, 'POST', '/api/platform/users', {
+    token: superadmin.token,
+    payload: {
+      institutionId: 'inst-ispt',
+      role: 'admin',
+      name: 'Nova Directora ISPT',
+      email: 'nova.diretora@ispt.ac.mz',
+      password: 'Recuperar#2026',
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const newAdmin = created.json() as PlatformUser
+  assert.equal(newAdmin.institutionId, 'inst-ispt')
+  assert.equal(newAdmin.institutionSlug, 'ispt')
+  assert.equal(newAdmin.role, 'admin')
+  assert.equal(newAdmin.status, 'active')
+  assert.equal(newAdmin.avatarUrl, null)
+
+  const newAdminLogin = await login(app, 'nova.diretora@ispt.ac.mz', 'Recuperar#2026')
+  assert.equal(newAdminLogin.user.role, 'admin')
+  assert.equal(newAdminLogin.user.institution?.slug, 'ispt')
+  const isptList = await call(app, 'GET', '/api/users', { token: newAdminLogin.token })
+  assert.equal(isptList.statusCode, 200)
+  const isptListed = isptList.json() as { id: string; email: string }[]
+  assert.ok(isptListed.some((item) => item.email === 'nova.diretora@ispt.ac.mz'))
+  assert.ok(isptListed.every((item) => item.id !== 'usr-admin-uem' && item.id !== 'usr-teacher-uem'))
+  assert.equal((await call(app, 'GET', '/api/institutions', { token: newAdminLogin.token })).statusCode, 403)
+
+  // Também pode criar professores e estudantes directamente (ex.: conta antiga perdida)
+  const studentCreated = await call(app, 'POST', '/api/platform/users', {
+    token: superadmin.token,
+    payload: {
+      institutionId: 'inst-uem',
+      role: 'student',
+      name: 'Estudante Recuperado',
+      email: 'recuperado@uem.ac.mz',
+      password: 'Student#2026',
+    },
+  })
+  assert.equal(studentCreated.statusCode, 201, studentCreated.body)
+  assert.equal((await login(app, 'recuperado@uem.ac.mz', 'Student#2026')).user.role, 'student')
+  const updatedList = (await call(app, 'GET', '/api/platform/users', { token: superadmin.token })).json() as PlatformUser[]
+  assert.equal(updatedList.length, 11)
+
+  // E-mail duplicado, instituição inexistente e perfil superadmin são rejeitados
+  const duplicate = await call(app, 'POST', '/api/platform/users', {
+    token: superadmin.token,
+    payload: {
+      institutionId: 'inst-ispt',
+      role: 'teacher',
+      name: 'Duplicado',
+      email: 'docente@ispt.ac.mz',
+      password: 'Password#2026',
+    },
+  })
+  assert.equal(duplicate.statusCode, 409)
+  const missingInstitution = await call(app, 'POST', '/api/platform/users', {
+    token: superadmin.token,
+    payload: {
+      institutionId: 'inst-inexistente',
+      role: 'teacher',
+      name: 'Sem Instituição',
+      email: 'sem.instituicao@ispt.ac.mz',
+      password: 'Password#2026',
+    },
+  })
+  assert.equal(missingInstitution.statusCode, 404)
+  const superRole = await call(app, 'POST', '/api/platform/users', {
+    token: superadmin.token,
+    payload: {
+      institutionId: 'inst-ispt',
+      role: 'superadmin',
+      name: 'Outro Super',
+      email: 'outro.super@ispt.ac.mz',
+      password: 'Password#2026',
+    },
+  })
+  assert.equal(superRole.statusCode, 400)
+
+  // Criar a conta directamente revoga convites pendentes para o mesmo e-mail
+  const invitation = await call(app, 'POST', '/api/users', {
+    token: uemAdmin.token,
+    payload: { name: 'Professor Convidado', email: 'convite@uem.ac.mz', role: 'teacher' },
+  })
+  assert.equal(invitation.statusCode, 201, invitation.body)
+  const direct = await call(app, 'POST', '/api/platform/users', {
+    token: superadmin.token,
+    payload: {
+      institutionId: 'inst-uem',
+      role: 'teacher',
+      name: 'Professor Directo',
+      email: 'convite@uem.ac.mz',
+      password: 'Directo#2026',
+    },
+  })
+  assert.equal(direct.statusCode, 201, direct.body)
+  const pending = await call(app, 'GET', '/api/invitations', { token: uemAdmin.token })
+  assert.ok(!(pending.json() as Invitation[]).some((item) => item.email === 'convite@uem.ac.mz'))
+  assert.equal((await login(app, 'convite@uem.ac.mz', 'Directo#2026')).user.role, 'teacher')
+
+  // Repor palavra-passe e alterar e-mail de um professor de outra instituição
+  const patched = await call(app, 'PATCH', '/api/platform/users/usr-teacher-ispt', {
+    token: superadmin.token,
+    payload: {
+      name: 'Eng.ª Sofia Langa Reposta',
+      email: 'sofia.nova@ispt.ac.mz',
+      password: 'NovaSenha#2026',
+    },
+  })
+  assert.equal(patched.statusCode, 200, patched.body)
+  const patchedUser = patched.json() as PlatformUser
+  assert.equal(patchedUser.email, 'sofia.nova@ispt.ac.mz')
+  assert.equal(patchedUser.name, 'Eng.ª Sofia Langa Reposta')
+  assert.equal((await call(app, 'POST', '/api/auth/login', { payload: { email: 'docente@ispt.ac.mz', password: DEMO_PASSWORD } })).statusCode, 401)
+  assert.equal((await call(app, 'POST', '/api/auth/login', { payload: { email: 'sofia.nova@ispt.ac.mz', password: DEMO_PASSWORD } })).statusCode, 401)
+  assert.equal((await login(app, 'sofia.nova@ispt.ac.mz', 'NovaSenha#2026')).user.id, 'usr-teacher-ispt')
+
+  // E-mail duplicado e perfil/instituição imutáveis
+  assert.equal(
+    (
+      await call(app, 'PATCH', '/api/platform/users/usr-student-ispt', {
+        token: superadmin.token,
+        payload: { email: 'estudante@uem.ac.mz' },
+      })
+    ).statusCode,
+    409,
+  )
+  const roleAttempt = await call(app, 'PATCH', '/api/platform/users/usr-student-ispt', {
+    token: superadmin.token,
+    payload: { role: 'admin' },
+  })
+  assert.equal((roleAttempt.json() as PlatformUser).role, 'student')
+  assert.equal(
+    (await call(app, 'PATCH', '/api/platform/users/usr-super', { token: superadmin.token, payload: { name: 'Global' } })).statusCode,
+    404,
+  )
+
+  // Suspender invalida login e sessões activas; reactivar repõe o acesso
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: isptStudent.token })).statusCode, 200)
+  const suspended = await call(app, 'PATCH', '/api/platform/users/usr-student-ispt', {
+    token: superadmin.token,
+    payload: { status: 'suspended' },
+  })
+  assert.equal(suspended.statusCode, 200)
+  assert.equal((suspended.json() as PlatformUser).status, 'suspended')
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: isptStudent.token })).statusCode, 401)
+  assert.equal(
+    (await call(app, 'POST', '/api/auth/login', { payload: { email: 'estudante@ispt.ac.mz', password: DEMO_PASSWORD } })).statusCode,
+    403,
+  )
+  const reactivated = await call(app, 'PATCH', '/api/platform/users/usr-student-ispt', {
+    token: superadmin.token,
+    payload: { status: 'active' },
+  })
+  assert.equal(reactivated.statusCode, 200)
+  assert.equal((await login(app, 'estudante@ispt.ac.mz')).user.status, 'active')
+
+  // Instituição sem licença activa não aceita novas contas até ser regularizada
+  const revoke = await call(app, 'PATCH', '/api/institutions/inst-ispt', {
+    token: superadmin.token,
+    payload: { licenseStatus: 'inactive' },
+  })
+  assert.equal(revoke.statusCode, 200)
+  const blocked = await call(app, 'POST', '/api/platform/users', {
+    token: superadmin.token,
+    payload: {
+      institutionId: 'inst-ispt',
+      role: 'teacher',
+      name: 'Bloqueado',
+      email: 'bloqueado@ispt.ac.mz',
+      password: 'Password#2026',
+    },
+  })
+  assert.equal(blocked.statusCode, 403)
+  const restore = await call(app, 'PATCH', '/api/institutions/inst-ispt', {
+    token: superadmin.token,
+    payload: { licenseStatus: 'active', licensedUntil: null },
+  })
+  assert.equal(restore.statusCode, 200)
+  const allowed = await call(app, 'POST', '/api/platform/users', {
+    token: superadmin.token,
+    payload: {
+      institutionId: 'inst-ispt',
+      role: 'teacher',
+      name: 'Depois Da Licença',
+      email: 'depois@ispt.ac.mz',
+      password: 'Password#2026',
+    },
+  })
+  assert.equal(allowed.statusCode, 201, allowed.body)
 })
 
 test('isolamento entre instituições: UEM e ISPT não acedem a dados uma da outra', async (t) => {

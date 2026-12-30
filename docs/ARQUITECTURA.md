@@ -20,8 +20,9 @@
 - **Framework**: Fastify 5 (type-projected, low overhead)
 - **Ordenação**: TypeScript 6.0.3, `node:sqlite` `DatabaseSync` (API local); `pg` é usado apenas pelos scripts de provisionamento/sincronização Neon (`scripts/neon-db.mjs`)
 - **Autenticação**: `@fastify/jwt` — JWT com `sub` de 12h, `exposeResetTokens` em dev
+- **Fotos de perfil**: `@fastify/multipart` (limite 2 MB, 1 ficheiro), validação por assinatura mágica JPG/PNG/WebP em `avatars.ts`, armazenamento local em `uploadsDir/avatars` (omissão `apps/api/data/uploads`) e rota pública `GET /uploads/avatars/:filename` com cache imutável
 - **Validação**: Zod (schemas em `validation.ts`)
-- **HTTP**: Respostas padronizadas `{message, details?}`; códigos 400/401/403/404/409
+- **HTTP**: Respostas padronizadas `{message, details?}`; códigos 400/401/403/404/409/413
 - **Static/spa**: `@fastify/static` com `wildcard: false` + fallback SPA em `setNotFoundHandler`
 - **Variáveis de ambiente**: `apps/api/src/config.ts` lê `.env` na raiz
 
@@ -29,9 +30,10 @@
 
 | Grupo | Endpoints críticos |
 |-------|-------------------|
-| Auth | `POST /api/auth/register` (só por convite), `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/auth/me`, `POST /api/auth/change-password`, `POST /api/auth/change-email`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` |
+| Auth | `POST /api/auth/register` (só por convite), `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/auth/me`, `POST /api/auth/me/photo`, `DELETE /api/auth/me/photo`, `POST /api/auth/change-password`, `POST /api/auth/change-email`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`; público: `GET /uploads/avatars/:filename` |
 | Instituições | `GET /api/public/institutions` (activas e licenciadas), `GET /api/institution`, `PATCH /api/institution`, `GET /api/institutions`, `POST /api/institutions`, `PATCH /api/institutions/:id` (licença) |
 | Utilizadores | `GET /api/users`, `POST /api/users` (cria convite de docente/director, não conta), `PATCH /api/users/:id` (sem alteração de perfil) |
+| Plataforma (superadmin) | `GET /api/platform/users` (filtros `institutionId`, `role`, `q`), `POST /api/platform/users` (conta directa em instituição licenciada), `PATCH /api/platform/users/:id` (nome, e-mail, estado, palavra-passe; perfil/instituição imutáveis) |
 | Convites | `GET /api/invitations`, `DELETE /api/invitations/:id` |
 | Cursos | `GET /api/courses`, `POST /api/courses`, `PATCH /api/courses/:id`, `DELETE /api/courses/:id` |
 | Turmas | `GET /api/classes`, `POST /api/classes`, `GET /api/classes/:id`, `PATCH /api/classes/:id`, `DELETE /api/classes/:id`, `POST /api/classes/:id/students`, `DELETE /api/classes/:id/students/:studentId` |
@@ -48,8 +50,10 @@
 - **Autorização no servidor**: Cada rota usa `requireInstitution(request)` ou `roleGuard(role)` para validar que o utilizador pertence à instituição correcta.
 - **Modelo de contas fechado**: não há auto-registo. O director institucional convida docentes/directores (`POST /api/users` → `Invitation`); o professor titular adiciona estudantes à turma (`POST /api/classes/:id/students` → inscrição directa se já existir conta, ou convite ligado à turma). A conta só é criada em `POST /api/auth/register` com o e-mail convidado; papel, instituição e turma vêm do convite. O perfil é imutável após a criação.
 - **Licenças institucionais**: o superadministrador concede/revoga a licença em `institutions` (`license_status`, `licensed_until`, `licensed_at`). O `authenticate` e o login verificam a licença em cada pedido; sem licença activa, a instituição não pode ter contas, convites, registos nem acesso (`403`). A criação de instituição (`POST /api/institutions`) concede automaticamente licença activa (com prazo opcional). O superadministrador é uma conta global (`institution_id` nulo), pelo que as verificações de licença não se lhe aplicam; pode alterar o próprio e-mail em `POST /api/auth/change-email` (com confirmação da palavra-passe actual) e a palavra-passe em `POST /api/auth/change-password`.
+- **Fotos de perfil**: endpoints autenticados actuam apenas sobre a própria conta (`account.id`); o ficheiro é identificado pela assinatura real (não pelo nome/MIME), guardado com UUID + extensão derivada do formato e máximo 2 MB; ao substituir/remover, o ficheiro anterior é apagado; a rota pública só aceita nomes UUID com extensão permitida e envia `X-Content-Type-Options: nosniff` + cache imutável. `users.avatar_url` é devolvido em `AuthUser`, `/api/users` e nos estudantes da turma.
+- **Gestão global do superadministrador**: as rotas `/api/platform/users` usam exclusivamente `superadminOnly` e filtram alvos a contas institucionais (`institution_id IS NOT NULL` e perfil `admin`/`teacher`/`student`), pelo que o superadmin nunca se altera a si próprio por esta via e não toca no perfil nem na instituição de cada conta. A criação directa exige licença activa e revoga convites pendentes do mesmo e-mail; alterações de e-mail/palavra-passe e suspensões ficam auditadas (`platform.user.*`). O isolamento institucional das restantes rotas mantém-se intacto: o superadmin recupera contas, mas cursos, turmas, actividades e submissões continuam a ser geridos dentro de cada instituição.
 - **Row Level Security (Supabase)**: Migração `0002_rls.sql` define políticas por instituição/perfil; `0003_licenses_invitations.sql` acrescenta as colunas de licença, a tabela `invitations` com RLS, o trigger `handle_new_user` por convite e o bloqueio total quando a licença não está activa. O esquema Neon (`neon/schema.sql`) replica o modelo operacional da API sem RLS (o isolamento é garantido nas queries da API).
-- **Neon (PostgreSQL)**: projecto `EngiLab` (`raspy-sunset-54261633`), branch `production`, base `EngiLabdb`; 14 tabelas e 205 registos sincronizados a partir do SQLite local em 30/12/2026 (`npm run db:neon:verify`). A API ainda não usa Postgres em runtime — ver `docs/NEON.md`.
+- **Neon (PostgreSQL)**: projecto `EngiLab` (`raspy-sunset-54261633`), branch `production`, base `EngiLabdb`; 14 tabelas e 213 registos sincronizados a partir do SQLite local em 30/12/2026 (`npm run db:neon:verify`). A API ainda não usa Postgres em runtime — ver `docs/NEON.md`.
 - **Triggers de guarda**: Impedem alteração de `institution_id`, `owner_id`, `author_id`, `user_id`, `student_id`, `activity_id`, `class_id` após criação.
 - **Palavras-passe**: Hash scrypt via `apps/api/src/security.ts`; nunca guardadas em texto plano.
 - **JWT**: `exposeResetTokens` só verdadeiro em `nodeEnv !== 'production'`; tokens só devidos em dev.
@@ -62,12 +66,13 @@
 - **R3F 9.8 / Drei 10.7 / three 0.188** (scene 3D no simulador massa-mola)
 - **Tailwind v4** via `@tailwindcss/vite` (plugin Vite)
 - **ESLint**: override `react-refresh/only-export-components` para `src/contexts/*.tsx`; regras `react-hooks` v7 respeitadas
-- **Vite 8.4.6** com proxy `/api` → API porta 3333 em dev
+- **Vite 8.4.6** com proxy `/api` e `/uploads` → API porta 3333 em dev
+- **Avatar**: componente `components/Avatar.tsx` mostra a foto (`object-cover`, quadrado arredondado) com fallback para as iniciais; usado no Header, Configurações, Administração e lista de estudantes da turma (upload em Configurações via `FormData`)
 
 ### 3.2. Rotas (BrowserRouter)
 
 Públicas: `/login`, `/registo`, `/recuperar-password`, `/redefinir-password`
-Protegidas: `/`, `/engenharias`, `/laboratorios`, `/laboratorios/:labId`, `/laboratorios/:labId/simulador`, `/projectos`, `/projectos/:id`, `/turmas`, `/materiais`, `/actividades`, `/actividades/:id`, `/relatorios`, `/administracao`, `/instituicoes`, `/configuracoes`, `/pesquisa`
+Protegidas: `/`, `/engenharias`, `/laboratorios`, `/laboratorios/:labId`, `/laboratorios/:labId/simulador`, `/projectos`, `/projectos/:id`, `/turmas`, `/materiais`, `/actividades`, `/actividades/:id`, `/relatorios`, `/administracao`, `/instituicoes`, `/utilizadores` (só superadmin), `/configuracoes`, `/pesquisa`
 
 ### 3.3. Hooks principais
 
@@ -84,7 +89,8 @@ Protegidas: `/`, `/engenharias`, `/laboratorios`, `/laboratorios/:labId`, `/labo
 - **`Register.tsx`**: sem selecção de instituição; formulário com nome, e-mail convidado, palavra-passe e confirmação. Explica que o registo só é possível com convite (professor para estudantes, director institucional para docentes).
 - **`ClassDetail.tsx`**: formulário «Adicionar estudante» com nome + e-mail; lista de convites pendentes («Aguarda registo») com revogação.
 - **`Administration.tsx`**: modal «Convidar utilizador» (professor/director, sem palavra-passe), lista de convites pendentes com revogação, perfil só-leitura na edição e estado da licença na tab Instituição.
-- **`Institutions.tsx`**: painel do superadmin com estado da licença por instituição, conceder/revogar licença, validade (`licensedUntil`), edição da licença e contador de instituições licenciadas.
+- **`Institutions.tsx`**: painel do superadmin com estado da licença por instituição, conceder/revogar licença, validade (`licensedUntil`), edição da licença e contador de instituições licenciadas; cada cartão tem o atalho «Utilizadores» que abre `/utilizadores?instituicao=<id>`.
+- **`PlatformUsers.tsx`**: página do superadmin (`/utilizadores`) com estatísticas por perfil, pesquisa e filtros por instituição/perfil, tabela com avatar, modais de criação directa e edição (nome, e-mail, estado, nova palavra-passe) e diálogo de suspensão/reactivação; avisa quando a instituição filtrada está suspensa ou sem licença.
 
 ## 4. Simuladores (13 labs em 3 áreas)
 

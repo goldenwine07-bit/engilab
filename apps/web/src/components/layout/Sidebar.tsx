@@ -37,6 +37,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/relatorios', label: 'Relatórios', icon: BarChart3, roles: ['admin', 'teacher'] },
   { to: '/administracao', label: 'Administração', icon: ShieldCheck, roles: ['admin'] },
   { to: '/instituicoes', label: 'Instituições', icon: Building2, roles: ['superadmin'] },
+  { to: '/utilizadores', label: 'Utilizadores', icon: Users, roles: ['superadmin'] },
   { to: '/configuracoes', label: 'Configurações', icon: Settings },
 ]
 
@@ -49,8 +50,10 @@ export function Sidebar({ menuOpen, onClose }: SidebarProps) {
   const { user } = useAuth()
   const role = user?.role
   const items = NAV_ITEMS.filter((item) => !item.roles || (role && item.roles.includes(role)))
-  const primary = items.filter((item) => !['/relatorios', '/administracao', '/instituicoes', '/configuracoes'].includes(item.to))
-  const management = items.filter((item) => ['/relatorios', '/administracao', '/instituicoes'].includes(item.to))
+  const primary = items.filter(
+    (item) => !['/relatorios', '/administracao', '/instituicoes', '/utilizadores', '/configuracoes'].includes(item.to),
+  )
+  const management = items.filter((item) => ['/relatorios', '/administracao', '/instituicoes', '/utilizadores'].includes(item.to))
 
   const renderLink = (item: NavItem) => {
     const Icon = item.icon

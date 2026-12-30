@@ -10,6 +10,7 @@ import {
 } from '../accounts.js'
 import { generateOpaqueToken, hashPassword, hashToken, verifyPassword } from '../security.js'
 import { emailSchema, nameSchema, passwordSchema } from '../validation.js'
+import { deleteAvatarFile, detectAvatarImage, saveAvatarFile } from '../avatars.js'
 
 interface UserWithInstitutionRow {
   id: string
@@ -17,6 +18,7 @@ interface UserWithInstitutionRow {
   role: AuthUser['role']
   name: string
   email: string
+  avatarUrl: string | null
   status: AuthUser['status']
   createdAt: string
   lastLoginAt: string | null
@@ -29,7 +31,7 @@ interface UserWithInstitutionRow {
 export function loadAuthUser(db: Db, userId: string): AuthUser | null {
   const row = get<UserWithInstitutionRow>(
     db,
-    `SELECT u.id, u.institution_id AS institutionId, u.role, u.name, u.email, u.status,
+    `SELECT u.id, u.institution_id AS institutionId, u.role, u.name, u.email, u.avatar_url AS avatarUrl, u.status,
             u.created_at AS createdAt, u.last_login_at AS lastLoginAt,
             i.name AS instName, i.slug AS instSlug, i.plan AS instPlan
      FROM users u LEFT JOIN institutions i ON i.id = u.institution_id
@@ -52,6 +54,7 @@ export function loadAuthUser(db: Db, userId: string): AuthUser | null {
     role: row.role,
     name: row.name,
     email: row.email,
+    avatarUrl: row.avatarUrl ?? null,
     status: row.status,
     createdAt: row.createdAt,
     lastLoginAt: row.lastLoginAt,
@@ -61,7 +64,7 @@ export function loadAuthUser(db: Db, userId: string): AuthUser | null {
 function findCredentials(db: Db, email: string): UserWithInstitutionRow | undefined {
   return get<UserWithInstitutionRow>(
     db,
-    `SELECT u.id, u.institution_id AS institutionId, u.role, u.name, u.email, u.status,
+    `SELECT u.id, u.institution_id AS institutionId, u.role, u.name, u.email, u.avatar_url AS avatarUrl, u.status,
             u.created_at AS createdAt, u.last_login_at AS lastLoginAt, u.password_hash AS passwordHash,
             i.name AS instName, i.slug AS instSlug, i.plan AS instPlan
      FROM users u LEFT JOIN institutions i ON i.id = u.institution_id
@@ -73,7 +76,7 @@ function findCredentials(db: Db, email: string): UserWithInstitutionRow | undefi
 export function registerAuthRoutes(
   app: FastifyInstance,
   db: Db,
-  options: { exposeResetTokens: boolean },
+  options: { exposeResetTokens: boolean; uploadsDir: string },
 ): void {
   app.post('/api/auth/register', async (request, reply): Promise<LoginResponse> => {
     const body = parse(
@@ -218,6 +221,65 @@ export function registerAuthRoutes(
     const account = getAccount(request)
     const body = parse(z.object({ name: nameSchema }), request.body)
     run(db, 'UPDATE users SET name = ? WHERE id = ?', body.name, account.id)
+    const user = loadAuthUser(db, account.id)
+    if (!user) throw unauthorized()
+    return { user }
+  })
+
+  app.post('/api/auth/me/photo', { preHandler: [app.authenticate] }, async (request) => {
+    const account = getAccount(request)
+    const file = await request.file()
+    if (!file) throw badRequest('Seleccione uma imagem para carregar como foto de perfil.')
+    const buffer = await file.toBuffer()
+    if (buffer.length === 0) throw badRequest('O ficheiro seleccionado está vazio.')
+    const kind = detectAvatarImage(buffer)
+    if (!kind) {
+      throw badRequest('Formato de imagem não suportado. Utilize uma imagem JPG, PNG ou WebP.')
+    }
+    const previous = get<{ avatarUrl: string | null }>(
+      db,
+      'SELECT avatar_url AS avatarUrl FROM users WHERE id = ?',
+      account.id,
+    )
+    const avatarUrl = saveAvatarFile(options.uploadsDir, kind, buffer)
+    try {
+      run(db, 'UPDATE users SET avatar_url = ? WHERE id = ?', avatarUrl, account.id)
+    } catch (error) {
+      deleteAvatarFile(options.uploadsDir, avatarUrl)
+      throw error
+    }
+    deleteAvatarFile(options.uploadsDir, previous?.avatarUrl)
+    logAudit(db, {
+      institutionId: account.institutionId,
+      actorId: account.id,
+      action: 'auth.change_avatar',
+      entity: 'user',
+      entityId: account.id,
+      details: { replaced: Boolean(previous?.avatarUrl) },
+    })
+    const user = loadAuthUser(db, account.id)
+    if (!user) throw unauthorized()
+    return { user }
+  })
+
+  app.delete('/api/auth/me/photo', { preHandler: [app.authenticate] }, async (request) => {
+    const account = getAccount(request)
+    const previous = get<{ avatarUrl: string | null }>(
+      db,
+      'SELECT avatar_url AS avatarUrl FROM users WHERE id = ?',
+      account.id,
+    )
+    if (previous?.avatarUrl) {
+      run(db, 'UPDATE users SET avatar_url = NULL WHERE id = ?', account.id)
+      deleteAvatarFile(options.uploadsDir, previous.avatarUrl)
+      logAudit(db, {
+        institutionId: account.institutionId,
+        actorId: account.id,
+        action: 'auth.remove_avatar',
+        entity: 'user',
+        entityId: account.id,
+      })
+    }
     const user = loadAuthUser(db, account.id)
     if (!user) throw unauthorized()
     return { user }

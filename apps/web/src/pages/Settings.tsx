@@ -1,16 +1,128 @@
-import { useState, type FormEvent } from 'react'
-import { Building2, KeyRound, Lock, Mail, ShieldCheck, User as UserIcon } from 'lucide-react'
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { Building2, Camera, KeyRound, Lock, Mail, ShieldCheck, Trash2, Upload, User as UserIcon } from 'lucide-react'
 import {
   PLAN_LABELS,
   ROLE_LABELS,
   formatDateTime,
-  initials,
   type AuthUser,
 } from '@engilab/shared'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import { api, errorMessage } from '../lib/api'
+import { Avatar } from '../components/Avatar'
 import { Alert, Button, Card, CardHeader, Field, Input, PageHeader } from '../components/ui'
+
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const PHOTO_MAX_BYTES = 2 * 1024 * 1024
+
+function PhotoForm({ user }: { user: AuthUser }) {
+  const { updateUser } = useAuth()
+  const toast = useToast()
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const busy = uploading || removing
+
+  const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setError(null)
+    if (!PHOTO_TYPES.includes(file.type)) {
+      setError('Formato não suportado. Escolha uma imagem JPG, PNG ou WebP.')
+      return
+    }
+    if (file.size === 0) {
+      setError('O ficheiro seleccionado está vazio.')
+      return
+    }
+    if (file.size > PHOTO_MAX_BYTES) {
+      setError('A imagem excede o tamanho máximo permitido de 2 MB.')
+      return
+    }
+    setUploading(true)
+    try {
+      const formData = new FormData()
+      formData.append('photo', file)
+      const result = await api<{ user: AuthUser }>('/api/auth/me/photo', {
+        method: 'POST',
+        body: formData,
+      })
+      updateUser(result.user)
+      toast.success('Foto de perfil actualizada.')
+    } catch (err) {
+      setError(errorMessage(err, 'Não foi possível carregar a foto de perfil.'))
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const removePhoto = async () => {
+    setError(null)
+    setRemoving(true)
+    try {
+      const result = await api<{ user: AuthUser }>('/api/auth/me/photo', { method: 'DELETE' })
+      updateUser(result.user)
+      toast.success('Foto de perfil removida.')
+    } catch (err) {
+      setError(errorMessage(err, 'Não foi possível remover a foto de perfil.'))
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  return (
+    <Card className="p-5">
+      <CardHeader
+        title="Foto de perfil"
+        description="A sua foto é apresentada na barra superior, nas listas de turma e na administração."
+        icon={<Camera size={19} className="text-slate-400" aria-hidden="true" />}
+      />
+      <div className="mt-5 flex flex-col gap-5 sm:flex-row sm:items-center">
+        <Avatar name={user.name} src={user.avatarUrl} size="xl" rounded="2xl" />
+        <div className="min-w-0 flex-1 space-y-3">
+          {error && <Alert tone="error">{error}</Alert>}
+          <p className="text-sm leading-relaxed text-slate-600">
+            Formatos aceites: JPG, PNG ou WebP, até 2 MB. A imagem é apresentada num enquadramento quadrado.
+          </p>
+          <input
+            ref={inputRef}
+            id="settings-photo"
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="sr-only"
+            onChange={(event) => void handleFile(event)}
+            disabled={busy}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              loading={uploading}
+              disabled={busy}
+              icon={<Upload size={15} />}
+              onClick={() => inputRef.current?.click()}
+            >
+              {user.avatarUrl ? 'Alterar foto' : 'Carregar foto'}
+            </Button>
+            {user.avatarUrl && (
+              <Button
+                type="button"
+                variant="dangerSoft"
+                loading={removing}
+                disabled={busy}
+                icon={<Trash2 size={15} />}
+                onClick={() => void removePhoto()}
+              >
+                Remover foto
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </Card>
+  )
+}
 
 function ProfileForm({ user }: { user: AuthUser }) {
   const { updateUser } = useAuth()
@@ -282,6 +394,7 @@ export function Settings() {
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-6">
+          <PhotoForm user={user} />
           <ProfileForm key={user.name} user={user} />
           <EmailForm user={user} />
           <PasswordForm />
@@ -290,9 +403,7 @@ export function Settings() {
         <aside className="space-y-4">
           <Card className="p-5">
             <div className="flex items-center gap-3">
-              <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 text-lg font-bold text-emerald-700">
-                {initials(user.name)}
-              </span>
+              <Avatar name={user.name} src={user.avatarUrl} size="lg" rounded="2xl" />
               <div className="min-w-0">
                 <p className="truncate text-base font-bold text-slate-900">{user.name}</p>
                 <p className="truncate text-sm text-slate-500">{user.email}</p>

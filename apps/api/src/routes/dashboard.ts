@@ -381,7 +381,7 @@ function superadminDashboard(db: Db): DashboardData {
       title: `Conta criada: ${user.name}`,
       subtitle: `${ROLE_LABELS[user.role]}${user.institutionName ? ` · ${user.institutionName}` : ''}`,
       date: user.createdAt,
-      link: '/instituicoes',
+      link: user.role === 'superadmin' ? '/configuracoes' : '/utilizadores',
     })
   }
 

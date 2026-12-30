@@ -1,9 +1,12 @@
-import { existsSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { existsSync, mkdirSync } from 'node:fs'
+import { dirname, extname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
 import cors from '@fastify/cors'
 import jwt from '@fastify/jwt'
+import multipart from '@fastify/multipart'
 import fastifyStatic from '@fastify/static'
+import { AVATAR_MAX_BYTES, avatarsDirectory, registerAvatarFileRoute } from './avatars.js'
 import { get, type Db } from './db.js'
 import { migrate, openDatabase } from './db.js'
 import { seedDemoData } from './seed.js'
@@ -11,6 +14,7 @@ import { AppError, forbidden, unauthorized } from './http.js'
 import { computeLicenseActive } from './accounts.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerInstitutionRoutes } from './routes/institutions.js'
+import { registerPlatformRoutes } from './routes/platform.js'
 import { registerUserRoutes } from './routes/users.js'
 import { registerInvitationRoutes } from './routes/invitations.js'
 import { registerAcademicRoutes } from './routes/academic.js'
@@ -25,6 +29,7 @@ import { registerNotificationRoutes } from './routes/notifications.js'
 
 export interface BuildAppOptions {
   dbPath?: string
+  uploadsDir?: string
   jwtSecret?: string
   logger?: boolean
   serveWeb?: boolean
@@ -46,6 +51,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   migrate(db)
   if (options.seed) seedDemoData(db)
 
+  const uploadsDir =
+    options.uploadsDir ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'data', 'uploads')
+  mkdirSync(avatarsDirectory(uploadsDir), { recursive: true })
+
   const app = Fastify({
     logger: options.logger ?? false,
     trustProxy: true,
@@ -64,6 +73,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   await app.register(jwt, {
     secret: options.jwtSecret || DEFAULT_JWT_SECRET,
     sign: { expiresIn: '12h' },
+  })
+
+  await app.register(multipart, {
+    limits: { fileSize: AVATAR_MAX_BYTES, files: 1, fields: 4, parts: 8 },
   })
 
   app.decorate('authenticate', async function authenticate(request, _reply): Promise<void> {
@@ -128,6 +141,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     if (typeof code === 'string' && code.startsWith('FST_JWT')) {
       return reply.status(401).send({ message: 'Sessão inválida ou expirada. Inicie sessão novamente.' })
     }
+    if (code === 'FST_REQ_FILE_TOO_LARGE') {
+      return reply.status(413).send({ message: 'A imagem excede o tamanho máximo permitido de 2 MB.' })
+    }
+    if (code === 'FST_FILES_LIMIT' || code === 'FST_PARTS_LIMIT' || code === 'FST_FIELDS_LIMIT') {
+      return reply.status(400).send({ message: 'Envie apenas uma imagem por pedido.' })
+    }
+    if (code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') {
+      return reply.status(400).send({ message: 'Pedido inválido. Envie a imagem como formulário multipart.' })
+    }
     const statusCode = (error as { statusCode?: number }).statusCode
     if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {
       const message =
@@ -148,10 +170,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     return { status: 'ok', timestamp: new Date().toISOString() }
   })
 
+  registerAvatarFileRoute(app, uploadsDir)
   registerAuthRoutes(app, db, {
     exposeResetTokens: options.exposeResetTokens ?? true,
+    uploadsDir,
   })
   registerInstitutionRoutes(app, db)
+  registerPlatformRoutes(app, db)
   registerUserRoutes(app, db)
   registerInvitationRoutes(app, db)
   registerAcademicRoutes(app, db)

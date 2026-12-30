@@ -54,7 +54,8 @@ export function buildQuery(query: Record<string, QueryValue> | undefined): strin
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const token = getToken()
   const headers: Record<string, string> = { Accept: 'application/json' }
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+  const isMultipart = typeof FormData !== 'undefined' && options.body instanceof FormData
+  if (options.body !== undefined && !isMultipart) headers['Content-Type'] = 'application/json'
   if (token) headers.Authorization = `Bearer ${token}`
 
   let response: Response
@@ -62,7 +63,12 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     response = await fetch(path, {
       method: options.method ?? 'GET',
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body:
+        options.body === undefined
+          ? undefined
+          : isMultipart
+            ? (options.body as FormData)
+            : JSON.stringify(options.body),
       signal: options.signal,
     })
   } catch (error) {

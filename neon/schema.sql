@@ -47,8 +47,12 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
   created_at TEXT NOT NULL,
-  last_login_at TEXT
+  last_login_at TEXT,
+  avatar_url TEXT
 );
+
+-- Migração aditiva para bases criadas antes das fotos de perfil.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 
 CREATE TABLE IF NOT EXISTS classes (
   id TEXT PRIMARY KEY,

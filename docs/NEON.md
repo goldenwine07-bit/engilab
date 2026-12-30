@@ -39,12 +39,13 @@ O `neon init` criou/actualizou:
 
 ## 2. Esquema e dados
 
-O esquema está em `neon/schema.sql` e replica em PostgreSQL o modelo operacional da API local (`apps/api/src/db.ts`): mesmos nomes de tabelas/colunas, ids textuais e datas em texto ISO 8601. Diferenças: e-mails em `citext` (equivalente ao `COLLATE NOCASE` do SQLite), booleanos em `INTEGER` (0/1) e notas em `DOUBLE PRECISION`.
+O esquema está em `neon/schema.sql` e replica em PostgreSQL o modelo operacional da API local (`apps/api/src/db.ts`): mesmos nomes de tabelas/colunas, ids textuais e datas em texto ISO 8601. Diferenças: e-mails em `citext` (equivalente ao `COLLATE NOCASE` do SQLite), booleanos em `INTEGER` (0/1) e notas em `DOUBLE PRECISION`. Inclui `users.avatar_url` (URL da foto de perfil) e um `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT` para bases criadas antes das fotos de perfil.
 
 - **14 tabelas**: `institutions`, `courses`, `users`, `classes`, `class_enrollments`, `invitations`, `projects`, `experiments`, `materials`, `activities`, `submissions`, `notifications`, `password_resets`, `audit_logs`.
 - **35 índices**, **28 chaves estrangeiras** e as restrições `CHECK` do modelo (perfis, estados, planos, tipos de material, convite de estudante exige turma).
 - Índice único parcial `idx_invitations_pending_email` em `invitations(email) WHERE status = 'pending'`.
-- **205 registos** importados da BD SQLite live (`apps/api/data/engilab.db`), com contagens coincidentes: 2 instituições, 5 cursos, 16 utilizadores, 7 turmas, 12 inscrições, 4 convites, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 21 notificações, 1 pedido de reposição e 104 registos de auditoria. Última sincronização em 30/12/2026, após a remoção de uma conta de estudante antiga (com a respectiva notificação em cascata).
+- **213 registos** importados da BD SQLite live (`apps/api/data/engilab.db`), com contagens coincidentes: 2 instituições, 5 cursos, 16 utilizadores, 7 turmas, 12 inscrições, 4 convites, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 21 notificações, 1 pedido de reposição e 112 registos de auditoria. Última sincronização em 30/12/2026, após a remoção de uma conta de estudante antiga (com a respectiva notificação em cascata), a alteração do e-mail do superadmin (`superadmin@engilab.app` → `goldenwine07@gmail.com`), a adição da coluna `users.avatar_url`, o carregamento da foto de perfil do superadmin na interface e os últimos inícios de sessão registados durante a verificação.
+- **Fotos de perfil**: apenas o URL em `users.avatar_url` é replicado na Neon; os ficheiros de imagem ficam no disco local da API (`apps/api/data/uploads/avatars/`). A conta do superadmin tem uma foto WebP alojada localmente e o respectivo URL sincronizado em `users.avatar_url`.
 - Hashes scrypt das palavras-passe copiados tal e qual; verificação de login validada para contas de exemplo (superadmin, docente e estudantes).
 - Instituições com licença activa sem prazo: `inst-uem` (Universidade Agostinho Neto) e `inst-ispt` (Instituto Superior Politécnico de Katangoji).
 

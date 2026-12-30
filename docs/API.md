@@ -5,12 +5,12 @@
 ## Convenções
 
 - **Base URL (dev)**: `http://localhost:3333` (ou `http://localhost:5174/api` via proxy Vite).
-- **JSON**: pedidos e respostas em JSON (`Content-Type: application/json`).
+- **JSON**: pedidos e respostas em JSON (`Content-Type: application/json`); a única excepção é o upload de foto de perfil (`multipart/form-data`).
 - **Erros**: `{ "message": "…", "details"?: { campo: ["…"] } }`.
-  - `400` pedido inválido / regra de negócio; `401` sem sessão ou token inválido; `403` sem permissão, conta suspensa, instituição suspensa ou **instituição sem licença activa**; `404` recurso não encontrado (ou de outra instituição); `409` conflito (ex.: e-mail duplicado).
+  - `400` pedido inválido / regra de negócio; `401` sem sessão ou token inválido; `403` sem permissão, conta suspensa, instituição suspensa ou **instituição sem licença activa**; `404` recurso não encontrado (ou de outra instituição); `409` conflito (ex.: e-mail duplicado); `413` ficheiro acima do limite (foto de perfil > 2 MB).
 - **Autenticação**: `Authorization: Bearer <token>`; JWT de 12 h assinado com `JWT_SECRET`, payload `{ sub: <userId> }`.
 - **Licença institucional**: para além de verificar o estado da conta, o `authenticate` consulta a instituição em cada pedido. Se a licença não estiver activa (`license_status = 'active'` e `licensed_until` nula ou ≥ hoje), todas as rotas autenticadas com instituição respondem `403`. O login e o registo por convite aplicam a mesma regra. O **superadministrador** é uma conta global (`institution_id` nulo) e está **isento** desta verificação: continua a autenticar-se e a gerir instituições/licenças mesmo que nenhuma instituição tenha licença activa.
-- **Formato das respostas**: a maioria dos endpoints **devolve o objecto ou array directamente** (sem envelope). Excepções: `GET /api/auth/me`, `PATCH /api/auth/me` e `POST /api/auth/change-email` devolvem `{ user }`; `GET /api/notifications` devolve `{ items, unreadCount }`.
+- **Formato das respostas**: a maioria dos endpoints **devolve o objecto ou array directamente** (sem envelope). Excepções: `GET /api/auth/me`, `PATCH /api/auth/me`, `POST/DELETE /api/auth/me/photo` e `POST /api/auth/change-email` devolvem `{ user }`; `GET /api/notifications` devolve `{ items, unreadCount }`. O objecto `user` (`AuthUser`) inclui `avatarUrl: string | null`.
 - **Isolamento**: todas as rotas autenticadas com instituição usam `requireInstitution(request)` e filtram por `institution_id`; recursos de outra instituição respondem `404`.
 - **Paginação**: não existe paginação; listas são limitadas internamente (ex.: experiências `limit` até 200; valores por omissão documentados abaixo).
 
@@ -26,7 +26,7 @@ Não existe auto-registo livre. A conta só é criada se existir um **convite pe
 { "name": "string (2–120)", "email": "email", "password": "string (8–72)" }
 ```
 **Respostas**
-- `201` → `{ token, user: { id, institutionId, institution: { id, name, slug, plan }, role, name, email, status, createdAt, lastLoginAt } }`
+- `201` → `{ token, user: { id, institutionId, institution: { id, name, slug, plan }, role, name, email, avatarUrl, status, createdAt, lastLoginAt } }`
 - `400` dados inválidos (ex.: palavra-passe fraca; o convite não é consumido) · `403` sem convite pendente para o e-mail, instituição suspensa ou **sem licença activa** · `409` já existe conta com este e-mail
 
 ### `POST /api/auth/login` — público
@@ -39,6 +39,19 @@ Não existe auto-registo livre. A conta só é criada se existir um **convite pe
 
 ### `PATCH /api/auth/me` — autenticado
 **Body**: `{ "name": "string (2–120)" }` → `200 { user }`
+
+### `POST /api/auth/me/photo` — autenticado
+Carrega ou substitui a foto de perfil do próprio utilizador.
+**Body**: `multipart/form-data` com um único ficheiro no campo `photo` (JPG, PNG ou WebP; máximo 2 MB). O tipo real é validado pela assinatura do ficheiro, não pelo MIME/nome enviado; o ficheiro é guardado com nome único e o URL anterior é apagado.
+- `200` → `{ user }` (com `avatarUrl`, ex.: `/uploads/avatars/<uuid>.png`)
+- `400` sem ficheiro, ficheiro vazio, mais de um ficheiro ou formato inválido (não JPG/PNG/WebP) · `413` acima de 2 MB
+
+### `DELETE /api/auth/me/photo` — autenticado
+Remove a foto de perfil e apaga o ficheiro antigo (idempotente).
+- `200` → `{ user }` (com `avatarUrl: null`)
+
+### `GET /uploads/avatars/:filename` — público
+Serve a imagem de perfil (cache `immutable`, `X-Content-Type-Options: nosniff`). O nome tem de ser um UUID com extensão `.jpg`, `.png` ou `.webp`; caso contrário ou se não existir → `404`.
 
 ### `POST /api/auth/change-password` — autenticado
 **Body**: `{ "currentPassword": "string", "newPassword": "string (8–72)" }` → `200 { message }` · `400` palavra-passe actual incorrecta
@@ -85,9 +98,10 @@ Altera o e-mail de acesso do próprio utilizador (inclui o superadministrador). 
 
 ## 3. Utilizadores (`routes/users.ts`)
 
-### `GET /api/users` — admin (própria instituição) / superadmin (todos)
+### `GET /api/users` — admin (própria instituição)
+> O superadministrador não usa estas rotas institucionais (exigem instituição); usa `/api/platform/users`.
 **Query**: `role?` (`admin`|`teacher`|`student`), `q?` (nome/e-mail)
-- `200` → `UserRow[]` (`{ id, institutionId, role, name, email, status, createdAt, lastLoginAt }`)
+- `200` → `UserRow[]` (`{ id, institutionId, role, name, email, avatarUrl, status, createdAt, lastLoginAt }`)
 
 ### `POST /api/users` — admin (convidar docente/director)
 Deixa de criar contas directamente: cria um **convite de pré-registo** (`Invitation`, estado `pending`) para um professor ou director institucional. A conta só nasce quando o convidado concluir `POST /api/auth/register` com este e-mail. Exige licença activa na instituição.
@@ -96,9 +110,25 @@ Deixa de criar contas directamente: cria um **convite de pré-registo** (`Invita
 - `400` papel inválido (ex.: `student` — estudantes são adicionados na turma; `superadmin` proibido) · `403` sem licença activa · `409` já existe conta ou convite pendente para o e-mail
 - (Superadmin não tem instituição associada: esta rota destina-se ao director institucional.)
 
-### `PATCH /api/users/:id` — admin (da sua instituição) / superadmin
+### `PATCH /api/users/:id` — admin (da sua instituição)
 **Body (parcial)**: `{ "name"?, "status"? ("active"|"suspended"), "password"? }`
 - `200` → `UserRow` · `400` tentar alterar `role` (o perfil vem do convite e é imutável), suspender-se a si próprio ou deixar a instituição sem director institucional activo · `404` utilizador de outra instituição.
+
+### `GET /api/platform/users` — superadmin (gestão global)
+**Query**: `institutionId?`, `role?` (`admin`|`teacher`|`student`), `q?` (nome/e-mail)
+- `200` → `PlatformUser[]` — todas as contas institucionais de todas as instituições (`{ id, institutionId, institutionName, institutionSlug, role, name, email, avatarUrl, status, createdAt, lastLoginAt }`). Nunca inclui o superadmin nem contas sem instituição.
+- `401` sem sessão · `403` qualquer perfil que não seja `superadmin`.
+
+### `POST /api/platform/users` — superadmin (criação directa)
+Cria uma conta institucional **sem convite**. Destina-se à recuperação de acessos (ex.: instituição sem director activo ou e-mail de director inacessível). Exige que a instituição exista (`404`) e tenha **licença activa e estado `active`** (`403`).
+**Body**: `{ "institutionId", "role": "admin"|"teacher"|"student", "name", "email", "password" }`
+- `201` → `PlatformUser` — conta já activa, com notificação de boas-vindas; convites pendentes para o mesmo e-mail são revogados; auditoria `platform.user.create`.
+- `400` validação/perfil inválido (inclui `superadmin`) · `403` sem licença activa · `404` instituição inexistente · `409` e-mail já registado.
+
+### `PATCH /api/platform/users/:id` — superadmin (gestão global)
+**Body (parcial)**: `{ "name"?, "email"?, "status"? ("active"|"suspended"), "password"? }`
+- `200` → `PlatformUser`; alterações de e-mail/palavra-passe mudam de imediato as credenciais de login; e-mail em uso → `409`; eventual convite pendente para o novo e-mail é revogado; auditoria `platform.user.update`.
+- `400` validação · `404` conta inexistente, de outra natureza ou o próprio superadmin. `role` e `institutionId` são imutáveis (ignorados na validação). Suspender invalida sessões activas de imediato; reactivar repõe o acesso. Repor palavra-passe não revoga JWT já emitidos.
 
 ### `GET /api/invitations` — admin (instituição)
 - `200` → `Invitation[]` — convites com estado `pending` da instituição (docentes/directores convidados e estudantes ainda sem conta, com `className`).

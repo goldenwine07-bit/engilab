@@ -26,7 +26,7 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 | **Objectivo** | Criar serviços e identidade dos utilizadores. |
 | **Entregáveis principais** | API Fastify, Supabase Auth, perfis, sessão, validação e protecção de rotas. |
 | **Critério de conclusão** | Registo/login/logout/testados; permissões testadas por perfil; JWT de 12h; erros padronizados. |
-| **Status** | ✅ Concluído — Rotas auth completas (register **só por convite**, login com gate de licença, me/change-email/change-password/forgot/reset); superadmin global isento de licença e com troca do próprio e-mail/palavra-passe em Configurações; `useApi` reescrito; `Header.tsx` com fetch de notificações; ESLint 0 erros; `npm test` 26/26 pass. API em http://localhost:3333 saudável. |
+| **Status** | ✅ Concluído — Rotas auth completas (register **só por convite**, login com gate de licença, me/change-email/change-password/forgot/reset); superadmin global isento de licença e com troca do próprio e-mail/palavra-passe em Configurações; `useApi` reescrito; `Header.tsx` com fetch de notificações; fotos de perfil (`POST/DELETE /api/auth/me/photo`, upload multipart JPG/PNG/WebP até 2 MB, `users.avatar_url`, avatar no Header/Configurações/Administração/Turmas); gestão global de utilizadores pelo superadmin (`GET/POST/PATCH /api/platform/users`, página `/utilizadores`); ESLint 0 erros; `npm test` 28/28 pass. API em http://localhost:3333 saudável. |
 
 ---
 
@@ -37,7 +37,7 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 | **Objectivo** | Suportar várias instituições com isolamento. |
 | **Entregáveis principais** | Tabelas de instituições, utilizadores, cursos, turmas e matrículas; RLS e políticas. |
 | **Critério de conclusão** | Testes demonstram que uma instituição não acede aos dados de outra. |
-| **Status** | ✅ Parcial — SQLite live tem 2 instituições (inst-uem, inst-ispt) com licença activa sem prazo. Modelo fechado de contas por convite (estudante via turma, docente/director via instituição) e gate de licença activa implementados na API, UI e testes. O superadministrador é uma conta global sem instituição e não depende de licenças. Migrações Supabase 0001/0002/0003 criadas mas não aplicadas a Postgres real. Isolamento testado via API (contas UEM/ISPT respeitam boundaries). RLS SQL ainda não validado em Postgres. |
+| **Status** | ✅ Parcial — SQLite live tem 2 instituições (inst-uem, inst-ispt) com licença activa sem prazo. Modelo fechado de contas por convite (estudante via turma, docente/director via instituição) e gate de licença activa implementados na API, UI e testes. O superadministrador é uma conta global sem instituição, não depende de licenças e gere instituições, licenças e todas as contas institucionais (directores, professores e estudantes), incluindo criação directa e reposição de acessos. Migrações Supabase 0001/0002/0003 criadas mas não aplicadas a Postgres real. Isolamento testado via API (contas UEM/ISPT respeitam boundaries). RLS SQL ainda não validado em Postgres. |
 
 ---
 
@@ -136,7 +136,7 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 | **Objectivo** | Preparar operação sustentável. |
 | **Entregáveis principais** | Hospedagem, backups, monitorização, documentação, suporte e planos. |
 | **Critério de conclusão** | Checklist de segurança, disponibilidade, desempenho e operação aprovada. |
-| **Status** | ⚠️ Parcial — Base PostgreSQL provisionada na Neon (`EngiLab`, `raspy-sunset-54261633`, base `EngiLabdb`) com esquema (`neon/schema.sql`) e 205 registos sincronizados do SQLite (30/12/2026). Faltam: adaptar o runtime da API de SQLite para Postgres, backups, monitorização (Prometheus/Grafana), domínio/SSL, deploy e política de planos. |
+| **Status** | ⚠️ Parcial — Base PostgreSQL provisionada na Neon (`EngiLab`, `raspy-sunset-54261633`, base `EngiLabdb`) com esquema (`neon/schema.sql`) e 213 registos sincronizados do SQLite (30/12/2026). Faltam: adaptar o runtime da API de SQLite para Postgres, backups, monitorização (Prometheus/Grafana), domínio/SSL, deploy e política de planos. |
 
 ---
 

@@ -10,6 +10,7 @@ async function main(): Promise<void> {
 
   const { app } = await buildApp({
     dbPath: config.dbPath,
+    uploadsDir: config.uploadsDir,
     jwtSecret: config.jwtSecret,
     logger: true,
     serveWeb: true,

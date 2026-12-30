@@ -100,7 +100,7 @@ function assertClassReadAccess(db: Db, account: Account, classId: string): { cls
 function listStudents(db: Db, classId: string): ClassStudent[] {
   return all<ClassStudent>(
     db,
-    `SELECT u.id, u.name, u.email, u.status, e.enrolled_at AS enrolledAt
+    `SELECT u.id, u.name, u.email, u.avatar_url AS avatarUrl, u.status, e.enrolled_at AS enrolledAt
      FROM class_enrollments e JOIN users u ON u.id = e.student_id
      WHERE e.class_id = ? ORDER BY u.name`,
     classId,

@@ -14,13 +14,14 @@ export interface UserRow {
   role: Role
   name: string
   email: string
+  avatarUrl: string | null
   status: EntityStatus
   createdAt: string
   lastLoginAt: string | null
 }
 
 const USER_SELECT = `
-  SELECT id, institution_id AS institutionId, role, name, email, status,
+  SELECT id, institution_id AS institutionId, role, name, email, avatar_url AS avatarUrl, status,
          created_at AS createdAt, last_login_at AS lastLoginAt
   FROM users
 `

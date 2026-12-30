@@ -1,6 +1,8 @@
 import type { AreaId, LabMetadata, ParamValues, SummaryItem } from '@engilab/simulation-core'
 
 export type Role = 'superadmin' | 'admin' | 'teacher' | 'student'
+/** Perfis existentes dentro de uma instituição (o superadministrador é global). */
+export type InstitutionalRole = 'admin' | 'teacher' | 'student'
 export type Plan = 'free' | 'premium' | 'institutional'
 export type EntityStatus = 'active' | 'suspended'
 export type LicenseStatus = 'active' | 'inactive'
@@ -56,6 +58,8 @@ export interface AuthUser {
   role: Role
   name: string
   email: string
+  /** URL da foto de perfil (/uploads/avatars/...) ou null quando não tem foto. */
+  avatarUrl: string | null
   status: EntityStatus
   createdAt: string
   lastLoginAt: string | null
@@ -64,6 +68,21 @@ export interface AuthUser {
 export interface LoginResponse {
   token: string
   user: AuthUser
+}
+
+/** Utilizador institucional visto pela superadministração da plataforma. */
+export interface PlatformUser {
+  id: string
+  institutionId: string
+  institutionName: string
+  institutionSlug: string
+  role: InstitutionalRole
+  name: string
+  email: string
+  avatarUrl: string | null
+  status: EntityStatus
+  createdAt: string
+  lastLoginAt: string | null
 }
 
 export interface ForgotPasswordResponse {
@@ -102,6 +121,7 @@ export interface PersonSummary {
   id: string
   name: string
   email: string
+  avatarUrl?: string | null
   status?: EntityStatus
 }
 

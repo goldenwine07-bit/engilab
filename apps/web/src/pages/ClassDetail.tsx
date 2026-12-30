@@ -17,7 +17,6 @@ import {
   INVITATION_STATUS_LABELS,
   ROLE_LABELS,
   formatDate,
-  initials,
   type ClassDetail as ClassDetailType,
   type ClassStudent,
   type ClassStudentsResponse,
@@ -44,6 +43,7 @@ import {
 } from '../components/ui'
 import { ClassFormModal } from '../components/ClassFormModal'
 import { ActivityCard } from '../components/ActivityCard'
+import { Avatar } from '../components/Avatar'
 
 export function ClassDetail() {
   const { id } = useParams<{ id: string }>()
@@ -352,9 +352,7 @@ export function ClassDetail() {
               <ul className="divide-y divide-slate-100">
                 {data.students.map((student) => (
                   <li key={student.id} className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5">
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-sm font-bold text-emerald-700 ring-1 ring-emerald-100">
-                      {initials(student.name)}
-                    </span>
+                    <Avatar name={student.name} src={student.avatarUrl} size="md" rounded="xl" />
                     <div className="min-w-0 flex-1">
                       <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-800">
                         {student.name}
