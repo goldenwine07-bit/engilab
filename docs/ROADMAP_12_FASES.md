@@ -136,7 +136,7 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 | **Objectivo** | Preparar operação sustentável. |
 | **Entregáveis principais** | Hospedagem, backups, monitorização, documentação, suporte e planos. |
 | **Critério de conclusão** | Checklist de segurança, disponibilidade, desempenho e operação aprovada. |
-| **Status** | ⚠️ Parcial — Base PostgreSQL provisionada na Neon (`EngiLab`, `raspy-sunset-54261633`, base `EngiLabdb`) com esquema (`neon/schema.sql`) e 206 registos sincronizados do SQLite (30/12/2026). Faltam: adaptar o runtime da API de SQLite para Postgres, backups, monitorização (Prometheus/Grafana), domínio/SSL, deploy e política de planos. |
+| **Status** | ⚠️ Parcial — Base PostgreSQL provisionada na Neon (`EngiLab`, `raspy-sunset-54261633`, base `EngiLabdb`) com esquema (`neon/schema.sql`) e 205 registos sincronizados do SQLite (30/12/2026). Faltam: adaptar o runtime da API de SQLite para Postgres, backups, monitorização (Prometheus/Grafana), domínio/SSL, deploy e política de planos. |
 
 ---
 

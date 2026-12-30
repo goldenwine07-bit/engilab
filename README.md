@@ -134,7 +134,7 @@ A base de dados do EngiLab foi criada no projecto Neon **`EngiLab`** (`raspy-sun
 - **Branch**: `production` (`br-steep-sunset-boos3frj`) · **Base**: `EngiLabdb` (esquema `public`).
 - **Consola**: <https://console.neon.tech/app/projects/raspy-sunset-54261633/>
 - **Esquema**: `neon/schema.sql` — 14 tabelas equivalentes às da API SQLite (`institutions`, `courses`, `users`, `classes`, `class_enrollments`, `invitations`, `projects`, `experiments`, `materials`, `activities`, `submissions`, `notifications`, `password_resets`, `audit_logs`), com 35 índices, 28 chaves estrangeiras, e-mails em `citext` e índice único parcial dos convites pendentes.
-- **Dados**: **206 registos** importados da BD SQLite live (2 instituições, 17 utilizadores, 7 turmas, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 22 notificações, 4 convites, 1 pedido de reposição, 103 registos de auditoria); contagens coincidem com o SQLite e os hashes scrypt foram preservados.
+- **Dados**: **205 registos** importados da BD SQLite live (2 instituições, 16 utilizadores, 7 turmas, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 21 notificações, 4 convites, 1 pedido de reposição, 104 registos de auditoria); contagens coincidem com o SQLite e os hashes scrypt foram preservados. Sincronização actualizada em 30/12/2026 após remoção de uma conta de estudante antiga.
 - **Ligação**: `neon init -y --agent opencode --org-id org-odd-rice-39620427 --project-id raspy-sunset-54261633`; credenciais apenas em `.env.local` / `.neon` (ignorados pelo Git); CLI autenticada na conta `goldenwine07@gmail.com`; skills e MCP Neon instalados no OpenCode.
 
 ```bash
@@ -247,7 +247,6 @@ Estas contas **não** vieram do seed; foram criadas através dos fluxos reais da
 | Bruno Matsinhe | `bruno.matsinhe@ispt.ac.mz` | `EngiLab#Ispt2026` | estudante | ISPT | Registo público (modelo anterior ao convite obrigatório) |
 | Nelson Cossa | `nelson.cossa@uem.ac.mz` | `EngiLab#Docente2026` | professor | UEM | Criado pelo director institucional UEM (`POST /api/users`, modelo anterior; hoje gera convite) |
 | Sónia Guambe | `sonia.guambe@ispt.ac.mz` | `EngiLab#Docente2026` | professora | ISPT | Criada pelo director institucional ISPT (modelo anterior; hoje gera convite) |
-| Damião José | `goldenwine07@gmail.com` | — (definida no registo público de teste) | estudante | ISPT | Registo público às 07:26 de 29/12/2026, antes do fecho do auto-registo (teste do utilizador) |
 | **Hélder Manjate** | `helder.manjate@uem.ac.mz` | `EngiLab#Uem2026` | professor | UEM | **Modelo novo**: convite do director institucional UEM (`POST /api/users` → `Invitation`) + registo em `/registo` (08:11) |
 | **Rita Chissano** | `rita.chissano@uem.ac.mz` | `EngiLab#Uem2026` | estudante | UEM | **Modelo novo**: pré-registo pelo professor titular na turma (`POST /api/classes/:id/students` com nome + e-mail) + registo em `/registo`; inscrição automática na turma (08:11) |
 
@@ -256,7 +255,7 @@ Estas contas **não** vieram do seed; foram criadas através dos fluxos reais da
 | Tabela | Total | Notas |
 |--------|-------|-------|
 | institutions | 2 | inst-uem, inst-ispt — ambas com licença activa sem prazo |
-| users | 17 | 10 seed + 7 criadas por fluxos (1 superadmin + 10 UEM + 6 ISPT) |
+| users | 16 | 10 seed + 6 criadas por fluxos (1 superadmin + 10 UEM + 5 ISPT); uma conta antiga foi removida em 30/12/2026 |
 | courses | 5 | 4 UEM + 1 ISPT (inclui `LIE` criado pelo director institucional UEM) |
 | classes | 7 | 5 UEM + 2 ISPT (inclui a turma criada no fluxo ponta-a-ponta) |
 | class_enrollments | 12 | 8 seed + 4 criadas nos fluxos reais |
@@ -265,8 +264,8 @@ Estas contas **não** vieram do seed; foram criadas através dos fluxos reais da
 | projects | 5 | 3 seed + 2 partilhados (UEM e ISPT) |
 | experiments | 7 | 6 criadas via API + 1 guardada pelo simulador na interface web |
 | materials | 10 | 8 seed + 1 UEM + 1 ISPT criados nos fluxos reais |
-| notifications | 22 | inclui boas-vindas, «Convite aceite» (Hélder, Rita) e «Actividade avaliada» |
-| audit_logs | 103 | inclui eventos de licença, convites, registos, logins e alteração de palavra-passe do superadmin |
+| notifications | 21 | inclui boas-vindas, «Convite aceite» (Hélder, Rita) e «Actividade avaliada» |
+| audit_logs | 104 | inclui eventos de licença, convites, registos, logins e alteração de palavra-passe do superadmin |
 | invitations | 4 | 2 aceites (Hélder Manjate, Rita Chissano) + 2 revogadas em testes da UI; 0 pendentes |
 
 #### Dados e fluxos validados ao vivo (29/12/2026)
@@ -401,7 +400,7 @@ URLs activas neste ambiente:
 
 ## ⚠️ Limitações honestas
 
-- **Neon**: A base PostgreSQL foi criada e populada no projecto Neon `EngiLab` (`raspy-sunset-54261633`) com o esquema `neon/schema.sql` e 206 registos importados do SQLite. **A API ainda não usa Postgres em runtime** — continua sobre SQLite síncrono (`node:sqlite`); adaptar o data layer para `pg`/Neon é trabalho pendente. Os serviços declarados em `neon.ts` (auth, realtime, bucket `uploads`) não foram provisionados com `neon deploy`.
+- **Neon**: A base PostgreSQL foi criada e populada no projecto Neon `EngiLab` (`raspy-sunset-54261633`) com o esquema `neon/schema.sql` e 205 registos sincronizados a partir do SQLite. **A API ainda não usa Postgres em runtime** — continua sobre SQLite síncrono (`node:sqlite`); adaptar o data layer para `pg`/Neon é trabalho pendente. Os serviços declarados em `neon.ts` (auth, realtime, bucket `uploads`) não foram provisionados com `neon deploy`.
 - **Supabase**: As 3 migrações SQL estão prontas (`0001`, `0002`, `0003`), mas **não foram aplicadas a um projecto Postgres/Supabase real** — o projecto Supabase existente está inactivo, a organização atingiu o limite de 2 projectos gratuitos e o token disponível não tem `organizations_read`. O RLS não foi validado contra Postgres real.
 - **E-mail**: Não há envio real de e-mail. Tokens de reposição são devolvidos na resposta da API apenas em `development`; os convites são geridos dentro da plataforma (o convidado usa o e-mail convidado em `/registo`).
 - **3D**: Apenas o simulador `sistema-massa-mola` usa Three.js/R3F. Os outros simuladores são 2D (Canvas).
@@ -409,7 +408,7 @@ URLs activas neste ambiente:
 - **Backups/monitorização**: Não implementados.
 - **Armazenamento de ficheiros**: URLs em materials são apenas strings; não há upload real para Storage Supabase.
 - **Publicação**: O código está publicado no GitHub em <https://github.com/goldenwine07-bit/engilab>; não há pipeline de CI/CD nem deploy automático.
-- **Contas antigas**: Amélia, Bruno, Nelson, Sónia e Damião foram criados antes do fecho do auto-registo (ou durante o teste do mesmo). No modelo actual seriam criados apenas por convite; as contas existentes continuam válidas.
+- **Contas antigas**: Amélia, Bruno, Nelson e Sónia foram criados antes do fecho do auto-registo (ou durante o teste do mesmo). No modelo actual seriam criados apenas por convite; as contas existentes continuam válidas.
 
 ---
 

@@ -44,7 +44,7 @@ O esquema está em `neon/schema.sql` e replica em PostgreSQL o modelo operaciona
 - **14 tabelas**: `institutions`, `courses`, `users`, `classes`, `class_enrollments`, `invitations`, `projects`, `experiments`, `materials`, `activities`, `submissions`, `notifications`, `password_resets`, `audit_logs`.
 - **35 índices**, **28 chaves estrangeiras** e as restrições `CHECK` do modelo (perfis, estados, planos, tipos de material, convite de estudante exige turma).
 - Índice único parcial `idx_invitations_pending_email` em `invitations(email) WHERE status = 'pending'`.
-- **206 registos** importados da BD SQLite live (`apps/api/data/engilab.db`), com contagens coincidentes: 2 instituições, 5 cursos, 17 utilizadores, 7 turmas, 12 inscrições, 4 convites, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 22 notificações, 1 pedido de reposição e 103 registos de auditoria.
+- **205 registos** importados da BD SQLite live (`apps/api/data/engilab.db`), com contagens coincidentes: 2 instituições, 5 cursos, 16 utilizadores, 7 turmas, 12 inscrições, 4 convites, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 21 notificações, 1 pedido de reposição e 104 registos de auditoria. Última sincronização em 30/12/2026, após a remoção de uma conta de estudante antiga (com a respectiva notificação em cascata).
 - Hashes scrypt das palavras-passe copiados tal e qual; verificação de login validada para contas de exemplo (superadmin, docente e estudantes).
 - Instituições com licença activa sem prazo: `inst-uem` (Universidade Agostinho Neto) e `inst-ispt` (Instituto Superior Politécnico de Katangoji).
 
