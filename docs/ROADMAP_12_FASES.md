@@ -136,17 +136,17 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 | **Objectivo** | Preparar operação sustentável. |
 | **Entregáveis principais** | Hospedagem, backups, monitorização, documentação, suporte e planos. |
 | **Critério de conclusão** | Checklist de segurança, disponibilidade, desempenho e operação aprovada. |
-| **Status** | ❌ Não iniciado — Dependente da Fase 11. Requer domínio, SSL, backups, monitorização (Prometheus/Grafana), política de planos (free/premium/institutional). |
+| **Status** | ⚠️ Parcial — Base PostgreSQL provisionada na Neon (`EngiLab`, `raspy-sunset-54261633`, base `EngiLabdb`) com esquema (`neon/schema.sql`) e 206 registos sincronizados do SQLite (30/12/2026). Faltam: adaptar o runtime da API de SQLite para Postgres, backups, monitorização (Prometheus/Grafana), domínio/SSL, deploy e política de planos. |
 
 ---
 
-## Resumo do estado atual (28/dez/2026)
+## Resumo do estado atual (30/dez/2026)
 
 | Fase | Status |
 |------|--------|
 | 1. Fundação e interface | ✅ |
 | 2. Backend e autenticação | ✅ |
-| 3. Modelo institucional | ✅ (partial — SQLite, não Postgres) |
+| 3. Modelo institucional | ✅ (SQLite em runtime; PostgreSQL Neon `EngiLab` provisionado e sincronizado) |
 | 4. Gestão académica | ✅ |
 | 5. Motor de simulação | ✅ |
 | 6. Laboratórios de Electrónica | ✅ |
@@ -155,8 +155,8 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 | 9. Projectos e avaliação | ✅ |
 | 10. 3D avançado e analytics | ⚠️ |
 | 11. Piloto institucional | ❌ |
-| 12. Lançamento e escala | ❌ |
+| 12. Lançamento e escala | ⚠️ (base Neon provisionada; faltam backups, monitorização, deploy e runtime Postgres) |
 
 ---
 
-> **Nota**: Este documento deve ser mantido em `/docs` e atualizado sempre que forem aprovadas alterações à arquitectura, ao modelo de dados, aos módulos ou ao roadmap. A versão actual reflete o estado técnico conhece em 28 de Dezembro de 2026.
+> **Nota**: Este documento deve ser mantido em `/docs` e atualizado sempre que forem aprovadas alterações à arquitectura, ao modelo de dados, aos módulos ou ao roadmap. A versão actual reflete o estado técnico conhecido em 30 de Dezembro de 2026.

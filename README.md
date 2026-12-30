@@ -1,6 +1,6 @@
 # EngiLab — Laboratório Virtual Multidisciplinar de Engenharia
 
-> **Versão técnica**: 29 de Dezembro de 2026 (modelo de contas por convite + licenças institucionais + publicação no GitHub)
+> **Versão técnica**: 30 de Dezembro de 2026 (modelo de contas por convite + licenças institucionais + publicação no GitHub + base de dados Neon provisionada)
 
 Plataforma de laboratório virtual multidisciplinar para engenharia, em português (pré-AO90). Abaixo encontrará o estado actual, o modelo de contas e licenças, requisitos, roadmap e instruções para executar a plataforma.
 
@@ -15,7 +15,7 @@ Plataforma de laboratório virtual multidisciplinar para engenharia, em portugu�
 - **Monorepo** com `apps/*` + `packages/*`
 - **Frontend**: React 19.3 + TypeScript + Vite 8.4.6 + Tailwind v4 + React Router 7.18
 - **Backend**: Fastify 5 + TypeScript + SQLite (`node:sqlite`) + JWT + scrypt
-- **Base de dados**: SQLite local (API) + esquema PostgreSQL/Supabase entregue (não aplicado a um projecto real)
+- **Base de dados**: SQLite local (API em execução) + **PostgreSQL Neon** provisionado e sincronizado (`neon/schema.sql`, projecto `EngiLab`) + esquema PostgreSQL/Supabase entregue (não aplicado a um projecto real)
 - **Simuladores**: 13 labs em 3 áreas (Electrónica 4, Informática 4, Mecânica 5)
 - **Renderização**: Canvas 2D + Three.js/R3F/Drei
 
@@ -69,10 +69,13 @@ engilab/
 ├─ apps/           # Aplicações (api, web)
 ├─ packages/       # Bibliotecas partilhadas (electronics, informatics, mechanics, shared, simulation-2d, simulation-3d, simulation-core)
 ├─ supabase/       # Migrações PostgreSQL (0001_schema.sql, 0002_rls.sql, 0003_licenses_invitations.sql)
-├─ scripts/        # dev.mjs, test.mjs
-├─ docs/           # Documentação detalhada (ARQUITECTURA.md, API.md, MODELOS_VALIDACAO.md, ROADMAP_12_FASES.md, SUPABASE.md)
+├─ neon/           # Esquema PostgreSQL operacional para Neon (schema.sql — 14 tabelas)
+├─ scripts/        # dev.mjs, test.mjs, neon-db.mjs (provisionamento/sincronização Neon)
+├─ neon.ts         # Configuração declarativa @neon/config (serviços Neon; ainda não provisionados)
+├─ docs/           # Documentação detalhada (ARQUITECTURA.md, API.md, MODELOS_VALIDACAO.md, ROADMAP_12_FASES.md, SUPABASE.md, NEON.md)
 ├─ .env.example    # Variáveis de ambiente
-└─ .gitignore      # Padrões de ignore (inclui apps/api/data/, *.db, .env, dist/)
+├─ .env.local      # Credenciais Neon geradas por `neon init` (IGNORADO pelo Git)
+└─ .gitignore      # Padrões de ignore (inclui apps/api/data/, *.db, .env*, .neon, dist/)
 ```
 
 ---
@@ -107,6 +110,8 @@ CORS_ORIGIN=
 ```
 
 > **Nota**: Em produção, `EXPOSE_RESET_TOKENS` deve ser `false`. O envio real de e-mail ainda não está ligado; os tokens de reposição são devolvidos na resposta da API apenas em ambiente de desenvolvimento.
+>
+> O ficheiro `.env.local` (gerado por `neon init`, ignorado pelo Git) contém as credenciais do projecto Neon (`DATABASE_URL`, `DATABASE_URL_UNPOOLED` e outras). A API local ainda **não** lê `.env.local`; para já só os scripts Neon o utilizam.
 
 ---
 
@@ -118,7 +123,27 @@ Existem três migrações em `supabase/migrations/`:
 - **0002_rls.sql**: Funções auxiliares (`current_institution_id`, `current_user_role`, `is_superadmin`, etc.), políticas Row Level Security (RLS) em todas as tabelas e triggers de guarda contra escalada de privilégios.
 - **0003_licenses_invitations.sql**: Licenças institucionais (`license_status`, `licensed_until`, `licensed_at`), tabela `invitations` (com índice único parcial em `lower(email)` para convites pendentes e RLS), `handle_new_user` apenas por convite (com verificação de licença), bloqueio por licença em `current_institution_id()` e guardas actualizadas (perfil/email/instituição imutáveis; licença só pelo superadmin).
 
-> **Limitação**: As migrações foram entregues como artefacto de deployment, mas **não foram aplicadas a um projecto Supabase real** — não há `SUPABASE_ACCESS_TOKEN` nem sessão `supabase login` neste ambiente. Para testes, a API usa SQLite (`apps/api/data/engilab.db`). Para usar Postgres real, execute `supabase db push` ou cole os três ficheiros, por ordem, no SQL Editor do painel Supabase. Ver `docs/SUPABASE.md`.
+> **Limitação**: As migrações foram entregues como artefacto de deployment, mas **não foram aplicadas a um projecto Supabase real** — o projecto Supabase existente está inactivo e a organização atingiu o limite de projectos gratuitos; o token disponível não tem permissão `organizations_read`. Para testes, a API usa SQLite (`apps/api/data/engilab.db`). Para usar Postgres/Supabase real, execute `supabase db push` ou cole os três ficheiros, por ordem, no SQL Editor do painel Supabase. Ver `docs/SUPABASE.md`. (A base PostgreSQL operacional do EngiLab foi entretanto criada na Neon — ver secção seguinte.)
+
+---
+
+## 🗄️ Base de dados Neon (PostgreSQL)
+
+A base de dados do EngiLab foi criada no projecto Neon **`EngiLab`** (`raspy-sunset-54261633`, organização `org-odd-rice-39620427` / `Tech_Solutions`, região `aws-us-east-2`, PostgreSQL 18.7):
+
+- **Branch**: `production` (`br-steep-sunset-boos3frj`) · **Base**: `EngiLabdb` (esquema `public`).
+- **Consola**: <https://console.neon.tech/app/projects/raspy-sunset-54261633/>
+- **Esquema**: `neon/schema.sql` — 14 tabelas equivalentes às da API SQLite (`institutions`, `courses`, `users`, `classes`, `class_enrollments`, `invitations`, `projects`, `experiments`, `materials`, `activities`, `submissions`, `notifications`, `password_resets`, `audit_logs`), com 35 índices, 28 chaves estrangeiras, e-mails em `citext` e índice único parcial dos convites pendentes.
+- **Dados**: **206 registos** importados da BD SQLite live (2 instituições, 17 utilizadores, 7 turmas, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 22 notificações, 4 convites, 1 pedido de reposição, 103 registos de auditoria); contagens coincidem com o SQLite e os hashes scrypt foram preservados.
+- **Ligação**: `neon init -y --agent opencode --org-id org-odd-rice-39620427 --project-id raspy-sunset-54261633`; credenciais apenas em `.env.local` / `.neon` (ignorados pelo Git); CLI autenticada na conta `goldenwine07@gmail.com`; skills e MCP Neon instalados no OpenCode.
+
+```bash
+npm run db:neon:init    # aplicar esquema + importar SQLite se a base Neon estiver vazia
+npm run db:neon:sync    # limpar e reimportar tudo da BD SQLite local (retrato actual)
+npm run db:neon:verify  # verificar contagens, integridade e modelo de contas
+```
+
+> **Estado**: a base Neon está criada e populada, mas **a API ainda corre sobre SQLite** (`node:sqlite`, chamadas síncronas). A adaptação do runtime da API para Postgres/Neon (data layer assíncrono com `pg`) ainda não foi feita; `neon.ts` declara serviços (auth, realtime, bucket `uploads`) que também ainda não foram provisionados. Detalhes em `docs/NEON.md`.
 
 ---
 
@@ -185,7 +210,9 @@ A página de login (`/login`) apresenta **apenas três botões de conta demo** �
 | **Professor** · UEM | `docente@uem.ac.mz` | professor |
 | **Director institucional** · UEM | `admin@uem.ac.mz` | director institucional (`role: admin`) |
 
-> O superadministrador (`superadmin@engilab.app`, palavra-passe `EngiLab#2026`) e as restantes contas do seed existem na base de dados mas **não são apresentados na página inicial**; podem ser usados escrevendo o e-mail manualmente. A conta de superadministrador é **global** (não pertence a nenhuma instituição) e por isso **não depende de nenhuma licença institucional**: entra mesmo que todas as instituições estejam sem licença.
+> O superadministrador (`superadmin@engilab.app`, palavra-passe de seed `EngiLab#2026`) e as restantes contas do seed existem na base de dados mas **não são apresentados na página inicial**; podem ser usados escrevendo o e-mail manualmente. A conta de superadministrador é **global** (não pertence a nenhuma instituição) e por isso **não depende de nenhuma licença institucional**: entra mesmo que todas as instituições estejam sem licença.
+>
+> **Nota sobre a BD live**: na base SQLite live o hash da palavra-passe do superadmin foi alterado em 29/12/2026 às 09:19 UTC via `POST /api/auth/change-password` (registo `auth.change_password` em `audit_logs`), portanto `EngiLab#2026` já não abre essa conta na BD live — use a palavra-passe actualmente definida. `EngiLab#2026` continua a ser a palavra-passe do seed para bases novas. A cópia em Neon preserva o hash actual da BD live.
 >
 > **Como entrar como superadministrador e trocar os dados de acesso**: em `/login`, escreva `superadmin@engilab.app` e `EngiLab#2026` → «Entrar na plataforma». Depois abra **Configurações** (`/configuracoes`), onde estão disponíveis para qualquer conta:
 > - **«E-mail de acesso»** — indique o novo e-mail e a palavra-passe actual → «Alterar e-mail». O login passa a ser feito com o novo e-mail (a sessão actual mantém-se válida).
@@ -224,7 +251,7 @@ Estas contas **não** vieram do seed; foram criadas através dos fluxos reais da
 | **Hélder Manjate** | `helder.manjate@uem.ac.mz` | `EngiLab#Uem2026` | professor | UEM | **Modelo novo**: convite do director institucional UEM (`POST /api/users` → `Invitation`) + registo em `/registo` (08:11) |
 | **Rita Chissano** | `rita.chissano@uem.ac.mz` | `EngiLab#Uem2026` | estudante | UEM | **Modelo novo**: pré-registo pelo professor titular na turma (`POST /api/classes/:id/students` com nome + e-mail) + registo em `/registo`; inscrição automática na turma (08:11) |
 
-### Estado actual da BD live (SQLite, 29/12/2026)
+### Estado actual da BD live (SQLite, 29/12/2026 — espelhada em Neon a 30/12/2026)
 
 | Tabela | Total | Notas |
 |--------|-------|-------|
@@ -239,7 +266,7 @@ Estas contas **não** vieram do seed; foram criadas através dos fluxos reais da
 | experiments | 7 | 6 criadas via API + 1 guardada pelo simulador na interface web |
 | materials | 10 | 8 seed + 1 UEM + 1 ISPT criados nos fluxos reais |
 | notifications | 22 | inclui boas-vindas, «Convite aceite» (Hélder, Rita) e «Actividade avaliada» |
-| audit_logs | 86 | inclui eventos de licença, convites, registos e logins |
+| audit_logs | 103 | inclui eventos de licença, convites, registos, logins e alteração de palavra-passe do superadmin |
 | invitations | 4 | 2 aceites (Hélder Manjate, Rita Chissano) + 2 revogadas em testes da UI; 0 pendentes |
 
 #### Dados e fluxos validados ao vivo (29/12/2026)
@@ -300,6 +327,8 @@ node -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('
 ```
 
 > A BD live (`apps/api/data/engilab.db`) está excluída do Git (`.gitignore`). Num clone novo, o seed cria as 2 instituições licenciadas, as 10 contas seed e os dados de demonstração.
+>
+> A mesma base está replicada em PostgreSQL no projecto Neon `EngiLab` (`raspy-sunset-54261633`, base `EngiLabdb`) — ver secção «Base de dados Neon». Para ressincronizar após alterações na API local: `npm run db:neon:sync` (requer `.env.local`).
 
 ### 4. Build do frontend
 
@@ -366,12 +395,14 @@ URLs activas neste ambiente:
 - `docs/MODELOS_VALIDACAO.md` — Modelos de validação (Zod schemas)
 - `docs/ROADMAP_12_FASES.md` — Roadmap detalhado (tabela completa com critérios de conclusão)
 - `docs/SUPABASE.md` — Detalhes das migrações Supabase, limitações e considerações
+- `docs/NEON.md` — Projecto Neon `EngiLab`, esquema `neon/schema.sql`, sincronização SQLite → Neon e limitações
 
 ---
 
 ## ⚠️ Limitações honestas
 
-- **Supabase**: As 3 migrações SQL estão prontas (`0001`, `0002`, `0003`), mas **não foram aplicadas a um projecto Postgres/Supabase real** — falta um `SUPABASE_ACCESS_TOKEN` ou sessão `supabase login` do utilizador. A CLI `supabase` (3.8.0) está disponível via `npx`; o erro actual é `AccessTokenRequiredError`. O RLS não foi validado contra Postgres real.
+- **Neon**: A base PostgreSQL foi criada e populada no projecto Neon `EngiLab` (`raspy-sunset-54261633`) com o esquema `neon/schema.sql` e 206 registos importados do SQLite. **A API ainda não usa Postgres em runtime** — continua sobre SQLite síncrono (`node:sqlite`); adaptar o data layer para `pg`/Neon é trabalho pendente. Os serviços declarados em `neon.ts` (auth, realtime, bucket `uploads`) não foram provisionados com `neon deploy`.
+- **Supabase**: As 3 migrações SQL estão prontas (`0001`, `0002`, `0003`), mas **não foram aplicadas a um projecto Postgres/Supabase real** — o projecto Supabase existente está inactivo, a organização atingiu o limite de 2 projectos gratuitos e o token disponível não tem `organizations_read`. O RLS não foi validado contra Postgres real.
 - **E-mail**: Não há envio real de e-mail. Tokens de reposição são devolvidos na resposta da API apenas em `development`; os convites são geridos dentro da plataforma (o convidado usa o e-mail convidado em `/registo`).
 - **3D**: Apenas o simulador `sistema-massa-mola` usa Three.js/R3F. Os outros simuladores são 2D (Canvas).
 - **Pagamentos/planos**: Apenas metadados (`plan` em institutions); as licenças são concedidas/revogadas manualmente pelo superadmin — não há gateway de pagamento nem renovação automática.

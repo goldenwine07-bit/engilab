@@ -4,7 +4,7 @@
 
 ## 1. Monorepo e workspaces
 
-- `apps/api` — Servidor Fastify + TypeScript + SQLite (ou Postgres via Supabase)
+- `apps/api` — Servidor Fastify + TypeScript + SQLite (`node:sqlite`); base PostgreSQL operacional provisionada na Neon (`neon/schema.sql`, sincronizada por `scripts/neon-db.mjs`) e migrações Supabase entregues como artefacto
 - `apps/web` — Aplicação React + Vite + Tailwind v4
 - `packages/*` — Bibliotecas partilhadas de domínio:
   - `@engilab/simulation-core` — Tipos e utilidades base (`LabMetadata`, `ParamValues`, `SummaryItem`, `assertValid`, `requireInRange`)
@@ -18,7 +18,7 @@
 ### 2.1. Pilha
 
 - **Framework**: Fastify 5 (type-projected, low overhead)
-- **Ordenação**: TypeScript 6.0.3, `node:sqlite` `DatabaseSync` (local) / `pg` (Postgres via Supabase)
+- **Ordenação**: TypeScript 6.0.3, `node:sqlite` `DatabaseSync` (API local); `pg` é usado apenas pelos scripts de provisionamento/sincronização Neon (`scripts/neon-db.mjs`)
 - **Autenticação**: `@fastify/jwt` — JWT com `sub` de 12h, `exposeResetTokens` em dev
 - **Validação**: Zod (schemas em `validation.ts`)
 - **HTTP**: Respostas padronizadas `{message, details?}`; códigos 400/401/403/404/409
@@ -48,7 +48,8 @@
 - **Autorização no servidor**: Cada rota usa `requireInstitution(request)` ou `roleGuard(role)` para validar que o utilizador pertence à instituição correcta.
 - **Modelo de contas fechado**: não há auto-registo. O director institucional convida docentes/directores (`POST /api/users` → `Invitation`); o professor titular adiciona estudantes à turma (`POST /api/classes/:id/students` → inscrição directa se já existir conta, ou convite ligado à turma). A conta só é criada em `POST /api/auth/register` com o e-mail convidado; papel, instituição e turma vêm do convite. O perfil é imutável após a criação.
 - **Licenças institucionais**: o superadministrador concede/revoga a licença em `institutions` (`license_status`, `licensed_until`, `licensed_at`). O `authenticate` e o login verificam a licença em cada pedido; sem licença activa, a instituição não pode ter contas, convites, registos nem acesso (`403`). A criação de instituição (`POST /api/institutions`) concede automaticamente licença activa (com prazo opcional). O superadministrador é uma conta global (`institution_id` nulo), pelo que as verificações de licença não se lhe aplicam; pode alterar o próprio e-mail em `POST /api/auth/change-email` (com confirmação da palavra-passe actual) e a palavra-passe em `POST /api/auth/change-password`.
-- **Row Level Security (Supabase)**: Migração `0002_rls.sql` define políticas por instituição/perfil; `0003_licenses_invitations.sql` acrescenta as colunas de licença, a tabela `invitations` com RLS, o trigger `handle_new_user` por convite e o bloqueio total quando a licença não está activa.
+- **Row Level Security (Supabase)**: Migração `0002_rls.sql` define políticas por instituição/perfil; `0003_licenses_invitations.sql` acrescenta as colunas de licença, a tabela `invitations` com RLS, o trigger `handle_new_user` por convite e o bloqueio total quando a licença não está activa. O esquema Neon (`neon/schema.sql`) replica o modelo operacional da API sem RLS (o isolamento é garantido nas queries da API).
+- **Neon (PostgreSQL)**: projecto `EngiLab` (`raspy-sunset-54261633`), branch `production`, base `EngiLabdb`; 14 tabelas e 206 registos sincronizados a partir do SQLite local em 30/12/2026 (`npm run db:neon:verify`). A API ainda não usa Postgres em runtime — ver `docs/NEON.md`.
 - **Triggers de guarda**: Impedem alteração de `institution_id`, `owner_id`, `author_id`, `user_id`, `student_id`, `activity_id`, `class_id` após criação.
 - **Palavras-passe**: Hash scrypt via `apps/api/src/security.ts`; nunca guardadas em texto plano.
 - **JWT**: `exposeResetTokens` só verdadeiro em `nodeEnv !== 'production'`; tokens só devidos em dev.
