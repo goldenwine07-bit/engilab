@@ -17,8 +17,8 @@
     "dev:api": "npm run dev -w @engilab/api",
     "start": "npm run start -w @engilab/api",
     "seed": "npm run seed -w @engilab/api",
-    "db:neon:init": "node scripts/neon-db.mjs",
-    "db:neon:sync": "node scripts/neon-db.mjs --replace",
+    "db:neon:init": "node scripts/neon-db.mjs init",
+    "db:neon:migrate": "node scripts/neon-db.mjs migrate",
     "db:neon:verify": "node scripts/neon-db.mjs --verify",
     "test": "npm run build:packages && node scripts/test.mjs",
     "lint": "npm run lint -w @engilab/web"

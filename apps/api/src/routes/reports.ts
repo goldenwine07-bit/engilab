@@ -10,7 +10,7 @@ import { all, get, type Db } from '../db.js'
 import { requireInstitution, roleGuard } from '../http.js'
 import { getScopedSubmissions } from '../queries.js'
 
-function averageOrNull(value: number | null | undefined): number | null {
+function averageOrNull(value: number | string | null | undefined): number | null {
   if (value === null || value === undefined) return null
   const numeric = Number(value)
   return Number.isFinite(numeric) ? numeric : null
@@ -27,7 +27,7 @@ export function registerReportRoutes(app: FastifyInstance, db: Db): void {
       const classCondition = teacherId ? 'c.institution_id = ? AND c.teacher_id = ?' : 'c.institution_id = ?'
       const classParams: string[] = teacherId ? [account.institutionId, teacherId] : [account.institutionId]
 
-      const classStats = get<{ classes: number; students: number; activities: number }>(
+      const classStats = await get<{ classes: number; students: number; activities: number }>(
         db,
         `SELECT
            (SELECT COUNT(*) FROM classes c WHERE ${classCondition}) AS classes,
@@ -38,11 +38,11 @@ export function registerReportRoutes(app: FastifyInstance, db: Db): void {
         ...classParams,
       )
 
-      const submissionStats = get<{
+      const submissionStats = await get<{
         total: number
         graded: number
         pending: number
-        average: number | null
+        average: number | string | null
       }>(
         db,
         `SELECT COUNT(*) AS total,
@@ -57,12 +57,12 @@ export function registerReportRoutes(app: FastifyInstance, db: Db): void {
       )
 
       const experimentCondition = teacherId
-        ? "e.institution_id = ? AND (e.user_id = ? OR p.is_shared = 1)"
+        ? 'e.institution_id = ? AND (e.user_id = ? OR p.is_shared = 1)'
         : 'e.institution_id = ?'
       const experimentParams: string[] = teacherId
         ? [account.institutionId, teacherId]
         : [account.institutionId]
-      const experiments = get<{ count: number }>(
+      const experiments = await get<{ count: number }>(
         db,
         `SELECT COUNT(*) AS count FROM experiments e
          LEFT JOIN projects p ON p.id = e.project_id
@@ -70,7 +70,7 @@ export function registerReportRoutes(app: FastifyInstance, db: Db): void {
         ...experimentParams,
       )
 
-      const statusRows = all<{ status: SubmissionStatus; count: number }>(
+      const statusRows = await all<{ status: SubmissionStatus; count: number }>(
         db,
         `SELECT s.status, COUNT(*) AS count
          FROM submissions s
@@ -85,9 +85,9 @@ export function registerReportRoutes(app: FastifyInstance, db: Db): void {
         count: Number(statusRows.find((row) => row.status === status)?.count ?? 0),
       }))
 
-      const labUsageRows = all<{ labId: string; count: number }>(
+      const labUsageRows = await all<{ labId: string; count: number }>(
         db,
-        `SELECT e.lab_id AS labId, COUNT(*) AS count
+        `SELECT e.lab_id AS "labId", COUNT(*) AS count
          FROM experiments e
          LEFT JOIN projects p ON p.id = e.project_id
          WHERE ${experimentCondition}
@@ -101,7 +101,7 @@ export function registerReportRoutes(app: FastifyInstance, db: Db): void {
       }))
 
       // Desempenho por turma (docente: apenas as suas turmas; administrador: toda a instituição).
-      const classPerformanceRows = all<{
+      const classPerformanceRows = await all<{
         classId: string
         className: string
         courseName: string
@@ -110,15 +110,15 @@ export function registerReportRoutes(app: FastifyInstance, db: Db): void {
         activities: number
         submissions: number
         graded: number
-        averageGrade: number | null
+        averageGrade: number | string | null
       }>(
         db,
-        `SELECT c.id AS classId, c.name AS className, co.name AS courseName, u.name AS teacherName,
+        `SELECT c.id AS "classId", c.name AS "className", co.name AS "courseName", u.name AS "teacherName",
                 (SELECT COUNT(*) FROM class_enrollments e WHERE e.class_id = c.id) AS students,
                 (SELECT COUNT(*) FROM activities a WHERE a.class_id = c.id) AS activities,
                 (SELECT COUNT(*) FROM submissions s JOIN activities a ON a.id = s.activity_id WHERE a.class_id = c.id) AS submissions,
                 (SELECT COUNT(*) FROM submissions s JOIN activities a ON a.id = s.activity_id WHERE a.class_id = c.id AND s.status = 'graded') AS graded,
-                (SELECT AVG(s.grade) FROM submissions s JOIN activities a ON a.id = s.activity_id WHERE a.class_id = c.id AND s.status = 'graded') AS averageGrade
+                (SELECT AVG(s.grade) FROM submissions s JOIN activities a ON a.id = s.activity_id WHERE a.class_id = c.id AND s.status = 'graded') AS "averageGrade"
          FROM classes c
          JOIN courses co ON co.id = c.course_id
          JOIN users u ON u.id = c.teacher_id
@@ -138,7 +138,7 @@ export function registerReportRoutes(app: FastifyInstance, db: Db): void {
         averageGrade: averageOrNull(row.averageGrade),
       }))
 
-      const recentSubmissions = getScopedSubmissions(
+      const recentSubmissions = await getScopedSubmissions(
         db,
         { institutionId: account.institutionId, teacherId: teacherId ?? undefined },
         8,

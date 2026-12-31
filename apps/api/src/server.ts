@@ -7,10 +7,12 @@ async function main(): Promise<void> {
   if (config.nodeEnv === 'production' && config.jwtSecret === 'engilab-dev-secret-altere-em-producao') {
     console.warn('[aviso] JWT_SECRET não foi definido; a usar o segredo de desenvolvimento.')
   }
+  if (!config.databaseUrl) {
+    throw new Error('DATABASE_URL não está definido. Configure a ligação PostgreSQL/Neon em .env.local.')
+  }
 
-  const { app } = await buildApp({
-    dbPath: config.dbPath,
-    uploadsDir: config.uploadsDir,
+  const { app, mailer } = await buildApp({
+    databaseUrl: config.databaseUrl,
     jwtSecret: config.jwtSecret,
     logger: true,
     serveWeb: true,
@@ -18,6 +20,8 @@ async function main(): Promise<void> {
     exposeResetTokens: config.exposeResetTokens,
     seed: config.seedOnStart,
     corsOrigin: config.corsOrigin,
+    appUrl: config.appUrl,
+    mail: config.mail,
   })
 
   try {
@@ -28,9 +32,12 @@ async function main(): Promise<void> {
   }
 
   app.log.info(`EngiLab API disponível em http://localhost:${config.port}`)
-  app.log.info(`Base de dados: ${config.dbPath}`)
+  app.log.info('Base de dados: PostgreSQL (Neon)')
   app.log.info(`Aplicação web: ${config.webDist}`)
-  app.log.info(`Contas de demonstração (palavra-passe: ${DEMO_PASSWORD}): superadmin@engilab.app, admin@uem.ac.mz, docente@uem.ac.mz, estudante@uem.ac.mz`)
+  app.log.info(`Transporte de e-mail: ${mailer.provider}`)
+  app.log.info(
+    `Contas de demonstração (palavra-passe: ${DEMO_PASSWORD}): admin@uem.ac.mz, docente@uem.ac.mz, estudante@uem.ac.mz`,
+  )
 
   let closing = false
   const shutdown = async (signal: string): Promise<void> => {

@@ -1,14 +1,17 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Building2, Camera, KeyRound, Lock, Mail, ShieldCheck, Trash2, Upload, User as UserIcon } from 'lucide-react'
 import {
   PLAN_LABELS,
   ROLE_LABELS,
   formatDateTime,
   type AuthUser,
+  type ChangeEmailResponse,
+  type ChangePasswordResponse,
 } from '@engilab/shared'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
-import { api, errorMessage } from '../lib/api'
+import { api, errorMessage, setToken } from '../lib/api'
 import { Avatar } from '../components/Avatar'
 import { Alert, Button, Card, CardHeader, Field, Input, PageHeader } from '../components/ui'
 
@@ -76,7 +79,7 @@ function PhotoForm({ user }: { user: AuthUser }) {
     <Card className="p-5">
       <CardHeader
         title="Foto de perfil"
-        description="A sua foto é apresentada na barra superior, nas listas de turma e na administração."
+        description="A sua foto é guardada na base de dados e apresentada na barra superior, nas listas de turma e na administração."
         icon={<Camera size={19} className="text-slate-400" aria-hidden="true" />}
       />
       <div className="mt-5 flex flex-col gap-5 sm:flex-row sm:items-center">
@@ -224,14 +227,16 @@ function PasswordForm() {
     }
     setSaving(true)
     try {
-      await api<{ message: string }>('/api/auth/change-password', {
+      const result = await api<ChangePasswordResponse>('/api/auth/change-password', {
         method: 'POST',
         body: { currentPassword, newPassword },
       })
+      // A API revoga as restantes sessões e devolve um token novo para a sessão actual.
+      setToken(result.token)
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
-      toast.success('Palavra-passe actualizada com sucesso.')
+      toast.success(result.message)
     } catch (err) {
       setError(errorMessage(err, 'Não foi possível alterar a palavra-passe.'))
     } finally {
@@ -291,8 +296,8 @@ function PasswordForm() {
 }
 
 function EmailForm({ user }: { user: AuthUser }) {
-  const { updateUser } = useAuth()
-  const toast = useToast()
+  const { logout } = useAuth()
+  const navigate = useNavigate()
   const [newEmail, setNewEmail] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
   const [saving, setSaving] = useState(false)
@@ -316,17 +321,22 @@ function EmailForm({ user }: { user: AuthUser }) {
     }
     setSaving(true)
     try {
-      const result = await api<{ user: AuthUser }>('/api/auth/change-email', {
+      const result = await api<ChangeEmailResponse>('/api/auth/change-email', {
         method: 'POST',
         body: { newEmail: email, currentPassword },
       })
-      updateUser(result.user)
-      setNewEmail('')
-      setCurrentPassword('')
-      toast.success('E-mail de acesso actualizado. Utilize o novo e-mail nos próximos inícios de sessão.')
+      // O novo endereço tem de ser confirmado; todas as sessões foram revogadas.
+      logout()
+      navigate('/login', {
+        replace: true,
+        state: {
+          notice: result.message,
+          devConfirmationUrl: result.devConfirmationUrl,
+          email: result.email,
+        },
+      })
     } catch (err) {
       setError(errorMessage(err, 'Não foi possível alterar o e-mail de acesso.'))
-    } finally {
       setSaving(false)
     }
   }
@@ -335,7 +345,7 @@ function EmailForm({ user }: { user: AuthUser }) {
     <Card className="p-5">
       <CardHeader
         title="E-mail de acesso"
-        description="Altere o endereço de e-mail utilizado para iniciar sessão. A alteração exige a confirmação da palavra-passe actual."
+        description="Altere o endereço de e-mail utilizado para iniciar sessão. A alteração exige a confirmação da palavra-passe actual, revoga todas as sessões e obriga à confirmação do novo e-mail."
         icon={<Mail size={19} className="text-slate-400" aria-hidden="true" />}
       />
       <form onSubmit={submit} className="mt-5 space-y-4" noValidate>
@@ -380,6 +390,48 @@ function EmailForm({ user }: { user: AuthUser }) {
   )
 }
 
+function SessionsCard() {
+  const { logoutAll } = useAuth()
+  const toast = useToast()
+  const [working, setWorking] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleLogoutAll = async () => {
+    setWorking(true)
+    setError(null)
+    try {
+      const message = await logoutAll()
+      toast.success(message)
+    } catch (err) {
+      setError(errorMessage(err, 'Não foi possível terminar as outras sessões.'))
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  return (
+    <Card className="p-5">
+      <CardHeader
+        title="Sessões activas"
+        description="Termine a sessão em todos os outros dispositivos onde a sua conta esteja aberta. A sessão actual mantém-se activa."
+        icon={<ShieldCheck size={19} className="text-slate-400" aria-hidden="true" />}
+      />
+      <div className="mt-5 space-y-3">
+        {error && <Alert tone="error">{error}</Alert>}
+        <Button
+          type="button"
+          variant="dangerSoft"
+          loading={working}
+          onClick={() => void handleLogoutAll()}
+          icon={<Lock size={15} />}
+        >
+          Terminar outras sessões
+        </Button>
+      </div>
+    </Card>
+  )
+}
+
 export function Settings() {
   const { user } = useAuth()
   if (!user) return null
@@ -398,6 +450,7 @@ export function Settings() {
           <ProfileForm key={user.name} user={user} />
           <EmailForm user={user} />
           <PasswordForm />
+          <SessionsCard />
         </div>
 
         <aside className="space-y-4">
@@ -449,7 +502,8 @@ export function Settings() {
           </Card>
 
           <Alert tone="info">
-            A sua sessão é válida durante 12 horas. Ao terminar sessão neste dispositivo, a ligação é encerrada de imediato.
+            A sua sessão é válida durante 12 horas. Ao alterar a palavra-passe, mudar de e-mail ou terminar as outras
+            sessões, as restantes ligações são encerradas de imediato.
           </Alert>
         </aside>
       </div>

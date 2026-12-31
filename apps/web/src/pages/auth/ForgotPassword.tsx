@@ -73,7 +73,8 @@ export function ForgotPassword() {
             </div>
           ) : (
             <Alert tone="info">
-              Em produção, receberá um e-mail com instruções. Neste momento o envio de e-mail não está disponível.
+              Se existir uma conta activa com esse e-mail, receberá uma mensagem com as instruções para redefinir a
+              palavra-passe. Verifique também a pasta de correio não desejado.
             </Alert>
           )}
 

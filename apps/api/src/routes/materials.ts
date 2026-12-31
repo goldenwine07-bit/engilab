@@ -22,9 +22,9 @@ interface MaterialRow {
 }
 
 const MATERIAL_SELECT = `
-  SELECT m.id, m.institution_id AS institutionId, m.author_id AS authorId, u.name AS authorName,
-         m.title, m.description, m.type, m.area, m.lab_id AS labId, m.url, m.content,
-         m.created_at AS createdAt, m.updated_at AS updatedAt
+  SELECT m.id, m.institution_id AS "institutionId", m.author_id AS "authorId", u.name AS "authorName",
+         m.title, m.description, m.type, m.area, m.lab_id AS "labId", m.url, m.content,
+         m.created_at AS "createdAt", m.updated_at AS "updatedAt"
   FROM materials m
   JOIN users u ON u.id = m.author_id
 `
@@ -37,7 +37,7 @@ const urlSchema = z
   .max(600)
   .refine((value) => value === '' || /^https?:\/\/\S+$/i.test(value), 'O endereço deve começar por http:// ou https://.')
 
-function getMaterialRow(db: Db, id: string): MaterialRow | undefined {
+async function getMaterialRow(db: Db, id: string): Promise<MaterialRow | undefined> {
   return get<MaterialRow>(db, `${MATERIAL_SELECT} WHERE m.id = ?`, id)
 }
 
@@ -73,7 +73,7 @@ export function registerMaterialRoutes(app: FastifyInstance, db: Db): void {
       conditions.push('m.lab_id = ?')
       params.push(query.labId)
     }
-    let rows = all<MaterialRow>(
+    let rows = await all<MaterialRow>(
       db,
       `${MATERIAL_SELECT} WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC`,
       ...params,
@@ -90,7 +90,7 @@ export function registerMaterialRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/materials/:id', { preHandler: [app.authenticate] }, async (request): Promise<Material> => {
     const account = requireInstitution(request)
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const row = getMaterialRow(db, id)
+    const row = await getMaterialRow(db, id)
     if (!row || row.institutionId !== account.institutionId) throw notFound('Material não encontrado.')
     return row
   })
@@ -119,7 +119,7 @@ export function registerMaterialRoutes(app: FastifyInstance, db: Db): void {
       }
       const id = newId()
       const now = nowIso()
-      run(
+      await run(
         db,
         `INSERT INTO materials (id, institution_id, author_id, title, description, type, area, lab_id, url, content, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -136,14 +136,14 @@ export function registerMaterialRoutes(app: FastifyInstance, db: Db): void {
         now,
         now,
       )
-      logAudit(db, {
+      await logAudit(db, {
         institutionId: account.institutionId,
         actorId: account.id,
         action: 'material.create',
         entity: 'material',
         entityId: id,
       })
-      const row = getMaterialRow(db, id)
+      const row = await getMaterialRow(db, id)
       if (!row) throw notFound()
       reply.code(201)
       return row
@@ -168,13 +168,13 @@ export function registerMaterialRoutes(app: FastifyInstance, db: Db): void {
         }),
         request.body,
       )
-      const row = getMaterialRow(db, id)
+      const row = await getMaterialRow(db, id)
       if (!row || row.institutionId !== account.institutionId) throw notFound('Material não encontrado.')
       assertCanEdit(row, account)
       const nextLabId = body.labId === undefined ? row.labId : body.labId ? body.labId : null
       if (nextLabId && !getLab(nextLabId)) throw badRequest('Laboratório associado inválido.')
       const nextUrl = body.url === undefined ? row.url : body.url ? body.url : null
-      run(
+      await run(
         db,
         `UPDATE materials SET title = ?, description = ?, type = ?, area = ?, lab_id = ?, url = ?, content = ?, updated_at = ?
          WHERE id = ?`,
@@ -188,14 +188,14 @@ export function registerMaterialRoutes(app: FastifyInstance, db: Db): void {
         nowIso(),
         id,
       )
-      logAudit(db, {
+      await logAudit(db, {
         institutionId: account.institutionId,
         actorId: account.id,
         action: 'material.update',
         entity: 'material',
         entityId: id,
       })
-      const updated = getMaterialRow(db, id)
+      const updated = await getMaterialRow(db, id)
       if (!updated) throw notFound()
       return updated
     },
@@ -207,11 +207,11 @@ export function registerMaterialRoutes(app: FastifyInstance, db: Db): void {
     async (request) => {
       const account = requireInstitution(request)
       const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-      const row = getMaterialRow(db, id)
+      const row = await getMaterialRow(db, id)
       if (!row || row.institutionId !== account.institutionId) throw notFound('Material não encontrado.')
       assertCanEdit(row, account)
-      run(db, 'DELETE FROM materials WHERE id = ?', id)
-      logAudit(db, {
+      await run(db, 'DELETE FROM materials WHERE id = ?', id)
+      await logAudit(db, {
         institutionId: account.institutionId,
         actorId: account.id,
         action: 'material.delete',

@@ -24,8 +24,8 @@ export const DEMO_CREDENTIALS = [
 ] as const
 
 /** Insere os dados de demonstração (duas instituições, utilizadores, turmas, projectos, etc.). */
-export function seedDemoData(db: Db): boolean {
-  const existing = get<{ count: number }>(db, 'SELECT COUNT(*) AS count FROM users')
+export async function seedDemoData(db: Db): Promise<boolean> {
+  const existing = await get<{ count: number }>(db, 'SELECT COUNT(*) AS "count" FROM users')
   if (existing && Number(existing.count) > 0) {
     return false
   }
@@ -36,18 +36,18 @@ export function seedDemoData(db: Db): boolean {
 
   const passwordHash = hashPassword(DEMO_PASSWORD)
 
-  const insertUser = (
+  const insertUser = async (
     id: string,
     institutionId: string | null,
     role: 'superadmin' | 'admin' | 'teacher' | 'student',
     name: string,
     email: string,
     createdAt: string,
-  ): void => {
-    run(
+  ): Promise<void> => {
+    await run(
       db,
-      `INSERT INTO users (id, institution_id, role, name, email, password_hash, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`,
+      `INSERT INTO users (id, institution_id, role, name, email, password_hash, status, created_at, email_verified_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
       id,
       institutionId,
       role,
@@ -55,12 +55,13 @@ export function seedDemoData(db: Db): boolean {
       email,
       passwordHash,
       createdAt,
+      createdAt,
     )
   }
 
-  transaction(db, () => {
+  await transaction(db, async () => {
     // Instituições (ambas com licença institucional activa e sem prazo, concedida pelo superadmin)
-    run(
+    await run(
       db,
       `INSERT INTO institutions (id, name, slug, plan, status, license_status, licensed_until, licensed_at, created_at)
        VALUES (?, ?, ?, ?, ?, 'active', NULL, ?, ?)`,
@@ -72,7 +73,7 @@ export function seedDemoData(db: Db): boolean {
       iso(-120),
       iso(-120),
     )
-    run(
+    await run(
       db,
       `INSERT INTO institutions (id, name, slug, plan, status, license_status, licensed_until, licensed_at, created_at)
        VALUES (?, ?, ?, ?, ?, 'active', NULL, ?, ?)`,
@@ -93,7 +94,7 @@ export function seedDemoData(db: Db): boolean {
       ['course-ispt-lrs', 'inst-ispt', 'Licenciatura em Redes e Sistemas', 'LRS'],
     ] as const
     for (const [id, institutionId, name, code] of courses) {
-      run(
+      await run(
         db,
         'INSERT INTO courses (id, institution_id, name, code, created_at) VALUES (?, ?, ?, ?, ?)',
         id,
@@ -105,16 +106,16 @@ export function seedDemoData(db: Db): boolean {
     }
 
     // Utilizadores
-    insertUser('usr-super', null, 'superadmin', 'Superadministrador EngiLab', 'superadmin@engilab.app', iso(-120))
-    insertUser('usr-admin-uem', 'inst-uem', 'admin', 'Marta Sitoe', 'admin@uem.ac.mz', iso(-110))
-    insertUser('usr-teacher-uem', 'inst-uem', 'teacher', 'Eng.ª Ana Mucavele', 'docente@uem.ac.mz', iso(-100))
-    insertUser('usr-teacher2-uem', 'inst-uem', 'teacher', 'Prof. Jorge Nhantumbo', 'docente2@uem.ac.mz', iso(-95))
-    insertUser('usr-student-uem', 'inst-uem', 'student', 'Carlos Mabunda', 'estudante@uem.ac.mz', iso(-80))
-    insertUser('usr-student-uem-2', 'inst-uem', 'student', 'Dina Cossa', 'dina@uem.ac.mz', iso(-79))
-    insertUser('usr-student-uem-3', 'inst-uem', 'student', 'Eduardo Tembe', 'eduardo@uem.ac.mz', iso(-70))
-    insertUser('usr-admin-ispt', 'inst-ispt', 'admin', 'Rui Chongo', 'admin@ispt.ac.mz', iso(-58))
-    insertUser('usr-teacher-ispt', 'inst-ispt', 'teacher', 'Eng.ª Sofia Langa', 'docente@ispt.ac.mz', iso(-55))
-    insertUser('usr-student-ispt', 'inst-ispt', 'student', 'Hélio Muianga', 'estudante@ispt.ac.mz', iso(-50))
+    await insertUser('usr-super', null, 'superadmin', 'Superadministrador EngiLab', 'superadmin@engilab.app', iso(-120))
+    await insertUser('usr-admin-uem', 'inst-uem', 'admin', 'Marta Sitoe', 'admin@uem.ac.mz', iso(-110))
+    await insertUser('usr-teacher-uem', 'inst-uem', 'teacher', 'Eng.ª Ana Mucavele', 'docente@uem.ac.mz', iso(-100))
+    await insertUser('usr-teacher2-uem', 'inst-uem', 'teacher', 'Prof. Jorge Nhantumbo', 'docente2@uem.ac.mz', iso(-95))
+    await insertUser('usr-student-uem', 'inst-uem', 'student', 'Carlos Mabunda', 'estudante@uem.ac.mz', iso(-80))
+    await insertUser('usr-student-uem-2', 'inst-uem', 'student', 'Dina Cossa', 'dina@uem.ac.mz', iso(-79))
+    await insertUser('usr-student-uem-3', 'inst-uem', 'student', 'Eduardo Tembe', 'eduardo@uem.ac.mz', iso(-70))
+    await insertUser('usr-admin-ispt', 'inst-ispt', 'admin', 'Rui Chongo', 'admin@ispt.ac.mz', iso(-58))
+    await insertUser('usr-teacher-ispt', 'inst-ispt', 'teacher', 'Eng.ª Sofia Langa', 'docente@ispt.ac.mz', iso(-55))
+    await insertUser('usr-student-ispt', 'inst-ispt', 'student', 'Hélio Muianga', 'estudante@ispt.ac.mz', iso(-50))
 
     // Turmas
     const classes = [
@@ -164,7 +165,7 @@ export function seedDemoData(db: Db): boolean {
       ],
     ] as const
     for (const [id, institutionId, courseId, teacherId, name, year, semester, description, createdAt] of classes) {
-      run(
+      await run(
         db,
         `INSERT INTO classes (id, institution_id, course_id, teacher_id, name, academic_year, semester, description, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -192,7 +193,7 @@ export function seedDemoData(db: Db): boolean {
       ['class-ispt-redes', 'usr-student-ispt', iso(-25)],
     ] as const
     for (const [classId, studentId, enrolledAt] of enrollments) {
-      run(
+      await run(
         db,
         'INSERT INTO class_enrollments (class_id, student_id, enrolled_at) VALUES (?, ?, ?)',
         classId,
@@ -235,7 +236,7 @@ export function seedDemoData(db: Db): boolean {
       ],
     ] as const
     for (const [id, institutionId, ownerId, title, description, isShared, createdAt, updatedAt] of projects) {
-      run(
+      await run(
         db,
         `INSERT INTO projects (id, institution_id, owner_id, title, description, is_shared, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -315,7 +316,7 @@ export function seedDemoData(db: Db): boolean {
       },
     ]
     for (const experiment of experiments) {
-      run(
+      await run(
         db,
         `INSERT INTO experiments (id, institution_id, user_id, project_id, lab_id, title, parameters_json, results_json, summary_json, notes, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -471,7 +472,7 @@ export function seedDemoData(db: Db): boolean {
       },
     ] as const
     for (const material of materials) {
-      run(
+      await run(
         db,
         `INSERT INTO materials (id, institution_id, author_id, title, description, type, area, lab_id, url, content, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -558,7 +559,7 @@ export function seedDemoData(db: Db): boolean {
       status,
       createdAt,
     ] of activities) {
-      run(
+      await run(
         db,
         `INSERT INTO activities (id, institution_id, class_id, author_id, title, description, lab_id, max_grade, due_date, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -578,7 +579,7 @@ export function seedDemoData(db: Db): boolean {
     }
 
     // Submissões
-    run(
+    await run(
       db,
       `INSERT INTO submissions (id, institution_id, activity_id, student_id, content, project_id, status, grade, feedback, submitted_at, graded_at, graded_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -595,7 +596,7 @@ export function seedDemoData(db: Db): boolean {
       iso(-1),
       'usr-teacher-uem',
     )
-    run(
+    await run(
       db,
       `INSERT INTO submissions (id, institution_id, activity_id, student_id, content, project_id, status, grade, feedback, submitted_at, graded_at, graded_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -612,7 +613,7 @@ export function seedDemoData(db: Db): boolean {
       null,
       null,
     )
-    run(
+    await run(
       db,
       `INSERT INTO submissions (id, institution_id, activity_id, student_id, content, project_id, status, grade, feedback, submitted_at, graded_at, graded_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -689,7 +690,7 @@ export function seedDemoData(db: Db): boolean {
       ],
     ] as const
     for (const [id, institutionId, userId, title, body, type, link, readAt, createdAt] of notifications) {
-      run(
+      await run(
         db,
         `INSERT INTO notifications (id, institution_id, user_id, title, body, type, link, read_at, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

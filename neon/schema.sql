@@ -1,16 +1,17 @@
 -- =============================================================================
 -- EngiLab — Esquema PostgreSQL para Neon (base de dados operacional)
 -- =============================================================================
--- Equivalente PostgreSQL do esquema SQLite usado pela API local
--- (`apps/api/src/db.ts`), mantendo os mesmos nomes de tabelas, colunas, ids
--- textuais e datas em texto ISO 8601. Assim, os dados podem ser importados de
--- `apps/api/data/engilab.db` sem transformações e a futura migração da API para
--- Postgres fica directa.
+-- Este ficheiro é o equivalente SQL de `SCHEMA_SQL` em `apps/api/src/db.ts`
+-- (fonte de verdade da API). É idempotente e aditivo: aplicar sobre uma base
+-- já existente preserva todos os dados e acrescenta apenas o que falta.
 --
--- Diferenças face ao SQLite:
---   • `citext` nos e-mails (equivalente ao COLLATE NOCASE);
---   • `INTEGER` para booleanos (0/1) e `DOUBLE PRECISION` para notas;
---   • restantes colunas em `TEXT`, tal como na API local.
+-- Inclui:
+--   • contas, instituições, licenças, cursos, turmas, matrículas e convites;
+--   • projectos, experiências, materiais, actividades, submissões, notificações;
+--   • fotos de perfil guardadas na base (`user_avatars` + `users.avatar_url`);
+--   • confirmação de e-mail (`email_verifications`) e registo de envios
+--     (`email_outbox`);
+--   • versão de sessão (`users.token_version`) para revogação de sessões.
 --
 -- Aplicar com:  npm run db:neon:init  (ver scripts/neon-db.mjs)
 -- =============================================================================
@@ -48,11 +49,59 @@ CREATE TABLE IF NOT EXISTS users (
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
   created_at TEXT NOT NULL,
   last_login_at TEXT,
-  avatar_url TEXT
+  avatar_url TEXT,
+  email_verified_at TEXT,
+  token_version INTEGER NOT NULL DEFAULT 0
 );
 
--- Migração aditiva para bases criadas antes das fotos de perfil.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+-- Migração aditiva para bases criadas antes da confirmação de e-mail/sessões.
+-- Numa base já existente, as contas actuais passam a constar como verificadas;
+-- numa base nova a coluna já existe e o bloco não altera nada.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'email_verified_at'
+  ) THEN
+    ALTER TABLE users ADD COLUMN email_verified_at TEXT;
+    UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'token_version'
+  ) THEN
+    ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS user_avatars (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mime_type TEXT NOT NULL CHECK (mime_type IN ('image/jpeg','image/png','image/webp')),
+  data BYTEA NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_verifications (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email CITEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_outbox (
+  id TEXT PRIMARY KEY,
+  to_email CITEXT NOT NULL,
+  subject TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('sent','logged','failed')),
+  error TEXT,
+  created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS classes (
   id TEXT PRIMARY KEY,
@@ -208,3 +257,5 @@ CREATE INDEX IF NOT EXISTS idx_activities_class ON activities(class_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_activity ON submissions(activity_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id);
+CREATE INDEX IF NOT EXISTS idx_email_verifications_user ON email_verifications(user_id);
+CREATE INDEX IF NOT EXISTS idx_email_outbox_created ON email_outbox(created_at);

@@ -65,6 +65,8 @@ export function ClassDetail() {
   const [deleting, setDeleting] = useState(false)
 
   const canManage = Boolean(data && user && (user.role === 'admin' || (user.role === 'teacher' && data.teacherId === user.id)))
+  // Qualquer professor da instituição pode adicionar/remover estudantes e gerir convites de estudante.
+  const canManageStudents = Boolean(user && (user.role === 'admin' || user.role === 'teacher'))
   const isAdmin = user?.role === 'admin'
   const coursesState = useApi<Course[]>(canManage ? '/api/courses' : null)
   const usersState = useApi<UserRow[]>(isAdmin ? '/api/users' : null)
@@ -247,7 +249,7 @@ export function ClassDetail() {
 
       {tab === 'students' && (
         <div className="space-y-5">
-          {canManage && (
+          {canManageStudents && (
             <Card className="p-5">
               <h2 className="text-sm font-bold text-slate-900">Adicionar estudante</h2>
               <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
@@ -321,7 +323,7 @@ export function ClassDetail() {
                         {invitation.invitedByName ? ` por ${invitation.invitedByName}` : ''}
                       </p>
                     </div>
-                    {canManage && (
+                    {canManageStudents && (
                       <button
                         type="button"
                         onClick={() => setInvitationToRevoke(invitation)}
@@ -342,7 +344,7 @@ export function ClassDetail() {
               icon={<Users size={22} />}
               title="Nenhum estudante inscrito"
               description={
-                canManage
+                canManageStudents
                   ? 'Adicione estudantes com nome e e-mail. Sem conta prévia, será criado um convite de registo.'
                   : 'Ainda não há colegas inscritos nesta turma.'
               }
@@ -362,7 +364,7 @@ export function ClassDetail() {
                       <p className="truncate text-xs text-slate-500">{student.email}</p>
                     </div>
                     <span className="hidden text-xs text-slate-400 sm:block">Inscrito em {formatDate(student.enrolledAt)}</span>
-                    {canManage && (
+                    {canManageStudents && (
                       <button
                         type="button"
                         onClick={() => setStudentToRemove(student)}

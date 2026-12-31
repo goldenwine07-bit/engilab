@@ -1,7 +1,6 @@
-import { createReadStream, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import { newId } from './db.js'
+import { get, nowIso, run, transaction, type Db } from './db.js'
 import { notFound } from './http.js'
 
 /** Tamanho máximo aceite para uma foto de perfil (2 MB). */
@@ -34,59 +33,91 @@ export function detectAvatarImage(buffer: Buffer): AvatarImageKind | null {
   return null
 }
 
-const AVATAR_FILENAME_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/i
-
-const MIME_BY_EXT: Record<string, AvatarImageKind['mime']> = {
-  jpg: 'image/jpeg',
-  png: 'image/png',
-  webp: 'image/webp',
+export function avatarUrlFor(userId: string, version: string): string {
+  return `${AVATAR_URL_PREFIX}${encodeURIComponent(userId)}?v=${encodeURIComponent(version)}`
 }
 
-export function avatarsDirectory(uploadsDir: string): string {
-  return join(uploadsDir, 'avatars')
-}
-
-/** Guarda a imagem com um nome único e devolve o URL público correspondente. */
-export function saveAvatarFile(uploadsDir: string, kind: AvatarImageKind, buffer: Buffer): string {
-  const directory = avatarsDirectory(uploadsDir)
-  mkdirSync(directory, { recursive: true })
-  const filename = `${newId()}.${kind.ext}`
-  writeFileSync(join(directory, filename), buffer)
-  return `${AVATAR_URL_PREFIX}${filename}`
-}
-
-/** Resolve o caminho em disco de um URL de foto de perfil, ignorando valores inválidos. */
-function avatarPathFromUrl(uploadsDir: string, avatarUrl: string | null | undefined): string | null {
-  if (!avatarUrl || !avatarUrl.startsWith(AVATAR_URL_PREFIX)) return null
-  const filename = avatarUrl.slice(AVATAR_URL_PREFIX.length)
-  if (!AVATAR_FILENAME_PATTERN.test(filename)) return null
-  return join(avatarsDirectory(uploadsDir), filename)
-}
-
-/** Remove o ficheiro de uma foto antiga; falhas de disco não impedem a operação na base de dados. */
-export function deleteAvatarFile(uploadsDir: string, avatarUrl: string | null | undefined): void {
-  const path = avatarPathFromUrl(uploadsDir, avatarUrl)
-  if (!path || !existsSync(path)) return
-  try {
-    unlinkSync(path)
-  } catch {
-    // ficheiro já removido ou inacessível: o registo na BD é a fonte de verdade
+/**
+ * Guarda (ou substitui) a foto de perfil na tabela `user_avatars` e actualiza
+ * `users.avatar_url` com um URL versionado. A versão nunca se repete para o
+ * mesmo utilizador, garantindo que URLs antigos deixam de ser válidos.
+ */
+export async function saveAvatar(
+  db: Db,
+  userId: string,
+  kind: AvatarImageKind,
+  buffer: Buffer,
+): Promise<string> {
+  const previous = await get<{ updatedAt: string }>(
+    db,
+    'SELECT updated_at AS "updatedAt" FROM user_avatars WHERE user_id = ?',
+    userId,
+  )
+  let version = nowIso()
+  while (previous?.updatedAt === version) {
+    version = new Date(Date.parse(version) + 1).toISOString()
   }
+  const sha256 = createHash('sha256').update(buffer).digest('hex')
+  const avatarUrl = avatarUrlFor(userId, version)
+  await transaction(db, async () => {
+    await run(
+      db,
+      `INSERT INTO user_avatars (user_id, mime_type, data, size_bytes, sha256, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id) DO UPDATE SET
+         mime_type = EXCLUDED.mime_type,
+         data = EXCLUDED.data,
+         size_bytes = EXCLUDED.size_bytes,
+         sha256 = EXCLUDED.sha256,
+         updated_at = EXCLUDED.updated_at`,
+      userId,
+      kind.mime,
+      buffer,
+      buffer.length,
+      sha256,
+      version,
+    )
+    await run(db, 'UPDATE users SET avatar_url = ? WHERE id = ?', avatarUrl, userId)
+  })
+  return avatarUrl
 }
 
-/** Rota pública (sem sessão) para servir as imagens de perfil referenciadas por URL. */
-export function registerAvatarFileRoute(app: FastifyInstance, uploadsDir: string): void {
-  app.get('/uploads/avatars/:filename', async (request, reply) => {
-    const params = request.params as { filename?: unknown }
-    const filename = typeof params.filename === 'string' ? params.filename : ''
-    if (!AVATAR_FILENAME_PATTERN.test(filename)) throw notFound('Imagem não encontrada.')
-    const path = join(avatarsDirectory(uploadsDir), filename)
-    if (!existsSync(path)) throw notFound('Imagem não encontrada.')
-    const ext = filename.slice(filename.lastIndexOf('.') + 1).toLowerCase()
+/** Remove a foto de perfil da base de dados e limpa o URL no utilizador. */
+export async function removeAvatar(db: Db, userId: string): Promise<void> {
+  await transaction(db, async () => {
+    await run(db, 'DELETE FROM user_avatars WHERE user_id = ?', userId)
+    await run(db, 'UPDATE users SET avatar_url = NULL WHERE id = ?', userId)
+  })
+}
+
+/** Rota pública (sem sessão) que serve as imagens de perfil guardadas na base de dados. */
+export function registerAvatarFileRoute(app: FastifyInstance, db: Db): void {
+  app.get('/uploads/avatars/:userId', async (request, reply) => {
+    const params = request.params as { userId?: unknown }
+    const userId = typeof params.userId === 'string' ? params.userId : ''
+    if (!userId || userId.length > 160) throw notFound('Imagem não encontrada.')
+    const query = request.query as { v?: unknown }
+    const requestedVersion = typeof query.v === 'string' ? query.v : null
+    const row = await get<{
+      mimeType: string
+      data: Buffer
+      sha256: string
+      updatedAt: string
+    }>(
+      db,
+      `SELECT mime_type AS "mimeType", data, sha256, updated_at AS "updatedAt"
+       FROM user_avatars WHERE user_id = ?`,
+      userId,
+    )
+    if (!row) throw notFound('Imagem não encontrada.')
+    if (requestedVersion && requestedVersion !== row.updatedAt) {
+      throw notFound('Imagem não encontrada.')
+    }
     return reply
       .header('Cache-Control', 'public, max-age=31536000, immutable')
       .header('X-Content-Type-Options', 'nosniff')
-      .type(MIME_BY_EXT[ext] ?? 'application/octet-stream')
-      .send(createReadStream(path))
+      .header('ETag', `"${row.sha256}"`)
+      .type(row.mimeType)
+      .send(row.data)
   })
 }

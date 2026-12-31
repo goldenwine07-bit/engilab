@@ -1,6 +1,6 @@
 # EngiLab — Supabase (PostgreSQL + RLS)
 
-> **Importante**: O schema SQL foi entregue como artefacto de deployment em `supabase/migrations/`, mas **não foi aplicado a um projeto Supabase real** durante o desenvolvimento. A API local usa SQLite (`apps/api/data/engilab.db`). Para colocar em produção com Postgres, execute as migrações no painel Supabase ou via CLI.
+> **Importante**: O schema SQL foi entregue como artefacto de deployment em `supabase/migrations/`, mas **não foi aplicado a um projeto Supabase real** durante o desenvolvimento. A API usa PostgreSQL/Neon em runtime (`neon/schema.sql`). Para colocar em produção com Supabase, execute as migrações no painel Supabase ou via CLI e adapte a ligação (`DATABASE_URL`).
 
 ## Ficheiros entregues
 
@@ -26,7 +26,7 @@
 | `notifications` | Notificações do sistema | `id`, `institution_id`, `user_id`, `title`, `body`, `type`, `link`, `read_at`, `created_at` |
 | `audit_logs` | Registo de auditoria | `id`, `institution_id`, `actor_id`, `action`, `entity`, `entity_id`, `details` (jsonb), `created_at` |
 
-### Diferenças face à API SQLite local
+### Diferenças face ao esquema operacional (`neon/schema.sql`)
 
 - `users` → `profiles` (ligado a `auth.users`); credenciais geridas pelo Supabase Auth
 - Sem `password_hash` nem `password_resets` (Supabase Auth trata)
@@ -140,18 +140,18 @@ supabase db push
 
 - ⚠️ **Não aplicado nem testado contra Postgres real**: o schema (incluindo `0003_licenses_invitations.sql`, escrito em 29/12/2026) nunca foi executado num Postgres/Supabase porque não havia credenciais `SUPABASE_ACCESS_TOKEN`/login disponíveis no ambiente. Pode conter erros de sintaxe ou de lógica RLS que só serão detectados quando correr num projeto real.
 - ⚠️ **Modelo de contas por convite no Supabase Auth**: como o trigger `handle_new_user` rejeita inscrições sem convite, o formulário de registo público do Supabase Auth (`/auth/v1/signup`) só funciona para e-mails previamente convidados em `public.invitations`; o registo real da aplicação é feito pela API (`/api/auth/register`).
-- ⚠️ **Integração API**: a API local (`apps/api`) usa SQLite com `node:sqlite`. Para usar Supabase Postgres, seria necessário criar um adaptador (ex: camada `pg` ou usar o cliente `@supabase/supabase-js` com service_role) — não implementado nesta entrega.
+- ⚠️ **Integração API**: a API (`apps/api`) usa PostgreSQL/Neon em runtime com `pg`. Para usar Supabase Postgres, é necessário aplicar as migrações e apontar `DATABASE_URL` para o projecto Supabase (o RLS do Supabase não foi validado; a API aplica o isolamento nas queries).
 - ⚠️ **Email**: Supabase Auth envia emails reais apenas se configurado (SMTP). A API local não envia emails; tokens de reposição são devolvidos na resposta em dev.
 - ⚠️ **RLS e service_role**: pedidos com `service_role` ignoram RLS por desenho; é responsabilidade do backend (API) impor a autorização antes de usar a chave de serviço.
 - ⚠️ **Storage**: não há bucket nem upload de ficheiros configurado; `materials.url` é apenas uma string.
 - ⚠️ **Realtime**: não configurado.
-- ✅ **Testes que existem**: os testes de API (`apps/api/test/api.test.ts`) testam o isolamento com SQLite (UEM vs ISPT) — não testam RLS do Supabase directamente.
+- ✅ **Testes que existem**: os testes de API (`apps/api/test/api.test.ts`) testam o isolamento (UEM vs ISPT) contra PostgreSQL/Neon em esquemas temporários — não testam RLS do Supabase directamente.
 
 ## 5. Próximos passos sugeridos
 
 1. Autenticar a CLI (`npx supabase login` ou `SUPABASE_ACCESS_TOKEN`) e criar projecto (`supabase projects create`)
 2. Aplicar migrações (`supabase link --project-ref <ref>` + `supabase db push`)
 3. Conceder licença às instituições (`update public.institutions set license_status='active', licensed_at=now()`) e criar o superadmin via Admin API (`raw_app_meta_data.engilab_role = 'superadmin'`); restantes contas por convite (`invitations` + registo)
-4. Substituir a camada de dados SQLite por cliente Supabase (`@supabase/supabase-js`) ou `pg`
+4. Aplicar as migrações Supabase a um projecto real e validar o RLS (a API já usa `pg`, compatível com Postgres/Supabase)
 5. Configurar SMTP para emails reais
 6. Criar testes de integração contra Postgres (ex: `pgTAP` ou testes com `supabase start` local)

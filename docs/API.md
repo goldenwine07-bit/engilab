@@ -6,11 +6,11 @@
 
 - **Base URL (dev)**: `http://localhost:3333` (ou `http://localhost:5174/api` via proxy Vite).
 - **JSON**: pedidos e respostas em JSON (`Content-Type: application/json`); a única excepção é o upload de foto de perfil (`multipart/form-data`).
-- **Erros**: `{ "message": "…", "details"?: { campo: ["…"] } }`.
-  - `400` pedido inválido / regra de negócio; `401` sem sessão ou token inválido; `403` sem permissão, conta suspensa, instituição suspensa ou **instituição sem licença activa**; `404` recurso não encontrado (ou de outra instituição); `409` conflito (ex.: e-mail duplicado); `413` ficheiro acima do limite (foto de perfil > 2 MB).
-- **Autenticação**: `Authorization: Bearer <token>`; JWT de 12 h assinado com `JWT_SECRET`, payload `{ sub: <userId> }`.
+- **Erros**: `{ "message": "…", "details"?: { campo: ["…"] }, "code"?: "…" }`. O `code` é usado em casos tratados pelo cliente, p. ex. `EMAIL_NOT_VERIFIED` (login bloqueado até confirmação do e-mail).
+  - `400` pedido inválido / regra de negócio; `401` sem sessão ou token inválido; `403` sem permissão, conta suspensa, instituição suspensa, **instituição sem licença activa** ou e-mail por confirmar; `404` recurso não encontrado (ou de outra instituição); `409` conflito (ex.: e-mail duplicado); `413` ficheiro acima do limite (foto de perfil > 2 MB).
+- **Autenticação**: `Authorization: Bearer <token>`; JWT de 12 h assinado com `JWT_SECRET`, payload `{ sub: <userId>, ver: <token_version> }`. O `authenticate` compara `ver` com `users.token_version`; alterar a palavra-passe, alterar o e-mail, terminar sessões ou suspender a conta incrementa a versão e invalida os tokens anteriores.
 - **Licença institucional**: para além de verificar o estado da conta, o `authenticate` consulta a instituição em cada pedido. Se a licença não estiver activa (`license_status = 'active'` e `licensed_until` nula ou ≥ hoje), todas as rotas autenticadas com instituição respondem `403`. O login e o registo por convite aplicam a mesma regra. O **superadministrador** é uma conta global (`institution_id` nulo) e está **isento** desta verificação: continua a autenticar-se e a gerir instituições/licenças mesmo que nenhuma instituição tenha licença activa.
-- **Formato das respostas**: a maioria dos endpoints **devolve o objecto ou array directamente** (sem envelope). Excepções: `GET /api/auth/me`, `PATCH /api/auth/me`, `POST/DELETE /api/auth/me/photo` e `POST /api/auth/change-email` devolvem `{ user }`; `GET /api/notifications` devolve `{ items, unreadCount }`. O objecto `user` (`AuthUser`) inclui `avatarUrl: string | null`.
+- **Formato das respostas**: a maioria dos endpoints **devolve o objecto ou array directamente** (sem envelope). Excepções: `GET /api/auth/me`, `PATCH /api/auth/me`, `POST/DELETE /api/auth/me/photo` devolvem `{ user }`; `GET /api/notifications` devolve `{ items, unreadCount }`. O objecto `user` (`AuthUser`) inclui `avatarUrl: string | null`.
 - **Isolamento**: todas as rotas autenticadas com instituição usam `requireInstitution(request)` e filtram por `institution_id`; recursos de outra instituição respondem `404`.
 - **Paginação**: não existe paginação; listas são limitadas internamente (ex.: experiências `limit` até 200; valores por omissão documentados abaixo).
 
@@ -21,18 +21,31 @@
 ### `POST /api/auth/register` — público (apenas por convite)
 Não existe auto-registo livre. A conta só é criada se existir um **convite pendente** (`invitations.status = 'pending'`) para o e-mail indicado, criado previamente pelo professor (estudante, ligado a uma turma) ou pelo director institucional (professor/director). O papel, a instituição e a turma vêm do convite; se for estudante é inscrito automaticamente na turma. O convite passa a `accepted`; são criadas notificações de boas-vindas e para o autor do convite e registada auditoria.
 
+A conta nasce **com o e-mail por confirmar** e o registo **não inicia sessão**: é enviado um e-mail de confirmação (validade 24 h) e o login só é permitido depois de `POST /api/auth/verify-email`. Em desenvolvimento/testes (`EXPOSE_RESET_TOKENS=true`), a resposta inclui `devConfirmationUrl` com a ligação de confirmação.
+
 **Body**
 ```json
 { "name": "string (2–120)", "email": "email", "password": "string (8–72)" }
 ```
 **Respostas**
-- `201` → `{ token, user: { id, institutionId, institution: { id, name, slug, plan }, role, name, email, avatarUrl, status, createdAt, lastLoginAt } }`
+- `201` → `{ message, email, requiresEmailVerification: true, emailDelivery: { provider: 'resend'|'smtp'|'console', status: 'sent'|'logged'|'failed' }, devConfirmationUrl? }`
 - `400` dados inválidos (ex.: palavra-passe fraca; o convite não é consumido) · `403` sem convite pendente para o e-mail, instituição suspensa ou **sem licença activa** · `409` já existe conta com este e-mail
+
+### `POST /api/auth/verify-email` — público
+Confirma o endereço de e-mail através do token recebido (uso único, validade 24 h; o token é guardado apenas em hash).
+**Body**: `{ "token": "string (>=10)" }`
+- `200` → `{ message, email }` — conta activada; já é possível iniciar sessão
+- `400` token inválido, expirado, já usado ou pertencente a outro e-mail · `403` conta suspensa
+
+### `POST /api/auth/resend-confirmation` — público
+Reenvia a ligação de confirmação para uma conta activa ainda por confirmar (os pedidos anteriores ficam invalidados). A resposta é genérica para não revelar se o e-mail existe.
+**Body**: `{ "email": "email" }`
+- `200` → `{ message, devConfirmationUrl? }` (a ligação só é incluída fora de produção, quando `EXPOSE_RESET_TOKENS=true`)
 
 ### `POST /api/auth/login` — público
 **Body**: `{ "email": "email", "password": "string" }`
-- `200` → `{ token, user }`
-- `401` credenciais inválidas · `403` conta suspensa, instituição suspensa ou **instituição sem licença activa** (não se aplica ao superadministrador global, cuja conta não tem instituição)
+- `200` → `{ token, user: { id, institutionId, institution: { id, name, slug, plan }, role, name, email, avatarUrl, status, createdAt, lastLoginAt } }`
+- `401` credenciais inválidas · `403` conta suspensa, instituição suspensa, **instituição sem licença activa** ou **e-mail por confirmar** (`code: "EMAIL_NOT_VERIFIED"`) — a isenção de licença aplica-se ao superadministrador global, cuja conta não tem instituição
 
 ### `GET /api/auth/me` — autenticado
 - `200` → `{ user }`
@@ -41,31 +54,40 @@ Não existe auto-registo livre. A conta só é criada se existir um **convite pe
 **Body**: `{ "name": "string (2–120)" }` → `200 { user }`
 
 ### `POST /api/auth/me/photo` — autenticado
-Carrega ou substitui a foto de perfil do próprio utilizador.
-**Body**: `multipart/form-data` com um único ficheiro no campo `photo` (JPG, PNG ou WebP; máximo 2 MB). O tipo real é validado pela assinatura do ficheiro, não pelo MIME/nome enviado; o ficheiro é guardado com nome único e o URL anterior é apagado.
-- `200` → `{ user }` (com `avatarUrl`, ex.: `/uploads/avatars/<uuid>.png`)
+Carrega ou substitui a foto de perfil do próprio utilizador. A imagem é guardada **na base de dados** (`user_avatars`, coluna `BYTEA`) e `users.avatar_url` passa a apontar para um URL versionado (`/uploads/avatars/<userId>?v=<timestamp>`); o URL anterior deixa de ser válido.
+**Body**: `multipart/form-data` com um único ficheiro no campo `photo` (JPG, PNG ou WebP; máximo 2 MB). O tipo real é validado pela assinatura do ficheiro, não pelo MIME/nome enviado.
+- `200` → `{ user }` (com `avatarUrl`, ex.: `/uploads/avatars/usr-abc?v=2026-12-30T...Z`)
 - `400` sem ficheiro, ficheiro vazio, mais de um ficheiro ou formato inválido (não JPG/PNG/WebP) · `413` acima de 2 MB
 
 ### `DELETE /api/auth/me/photo` — autenticado
-Remove a foto de perfil e apaga o ficheiro antigo (idempotente).
+Remove a foto de perfil da base de dados e limpa `users.avatar_url` (idempotente).
 - `200` → `{ user }` (com `avatarUrl: null`)
 
-### `GET /uploads/avatars/:filename` — público
-Serve a imagem de perfil (cache `immutable`, `X-Content-Type-Options: nosniff`). O nome tem de ser um UUID com extensão `.jpg`, `.png` ou `.webp`; caso contrário ou se não existir → `404`.
+### `GET /uploads/avatars/:userId` — público
+Serve a imagem de perfil guardada em `user_avatars` (cache `immutable`, `X-Content-Type-Options: nosniff`, `ETag` com o SHA-256). Se a query `v` for indicada e não corresponder à versão actual (`updated_at`) → `404`; utilizador sem foto → `404`.
 
 ### `POST /api/auth/change-password` — autenticado
-**Body**: `{ "currentPassword": "string", "newPassword": "string (8–72)" }` → `200 { message }` · `400` palavra-passe actual incorrecta
+Altera a palavra-passe e **revoga todas as outras sessões** (incrementa `users.token_version`); a sessão actual mantém-se com um token novo. Invalida também pedidos de reposição pendentes.
+**Body**: `{ "currentPassword": "string", "newPassword": "string (8–72)" }`
+- `200` → `{ message, token }` (o cliente deve substituir o token guardado) · `400` palavra-passe actual incorrecta
 
 ### `POST /api/auth/change-email` — autenticado
-Altera o e-mail de acesso do próprio utilizador (inclui o superadministrador). Exige a palavra-passe actual; o novo e-mail é normalizado para minúsculas. O JWT actual mantém-se válido (o `subject` é o `id` do utilizador), mas o login passa a ser feito com o novo e-mail; eventuais pedidos de reposição de palavra-passe pendentes para o e-mail anterior são invalidados.
+Altera o e-mail de acesso do próprio utilizador (inclui o superadministrador). Exige a palavra-passe actual; o novo e-mail é normalizado para minúsculas. **Revoga todas as sessões** (o token actual deixa de ser válido), marca o novo e-mail como por confirmar, envia uma nova ligação de confirmação e invalida pedidos de reposição pendentes. O login passa a ser feito com o novo e-mail depois de confirmado.
 **Body**: `{ "newEmail": "email", "currentPassword": "string" }`
-- `200` → `{ user }` (já com o novo e-mail) · `400` palavra-passe actual incorrecta, e-mail inválido ou igual ao actual · `409` já existe conta com esse e-mail
+- `200` → `{ message, email, requiresEmailVerification: true, emailDelivery, devConfirmationUrl? }` · `400` palavra-passe actual incorrecta, e-mail inválido ou igual ao actual · `409` já existe conta com esse e-mail
+
+### `POST /api/auth/logout-all` — autenticado
+Termina todas as outras sessões (incrementa `token_version`) e devolve um token novo para manter a sessão actual.
+- `200` → `{ message, token }`
 
 ### `POST /api/auth/forgot-password` — público
-**Body**: `{ "email": "email" }` → `200 { message, resetToken? }` (`resetToken` só é incluído quando `EXPOSE_RESET_TOKENS=true`, ou seja, fora de produção; **não há envio real de e-mail**).
+**Body**: `{ "email": "email" }` → `200 { message, resetToken? }`. Envia um e-mail de reposição (validade 1 h, uso único); `resetToken` só é incluído quando `EXPOSE_RESET_TOKENS=true` (desenvolvimento/testes). A resposta é genérica para não revelar se o e-mail existe.
 
 ### `POST /api/auth/reset-password` — público
-**Body**: `{ "token": "string (>=10)", "newPassword": "string (8–72)" }` → `200 { message }` · `400` token inválido/expirado (validade 1 h, uso único)
+**Body**: `{ "token": "string (>=10)", "newPassword": "string (8–72)" }` → `200 { message }`; revoga todas as sessões existentes · `400` token inválido/expirado (validade 1 h, uso único)
+
+### Envio de e-mail
+Todos os envios (`email_verification`, `password_reset`, `invitation`) usam o transporte configurado em `config.ts`: `MAIL_TRANSPORT=resend` (HTTP, `RESEND_API_KEY`), `smtp` (`nodemailer`, `SMTP_HOST`/`SMTP_PORT`/`SMTP_SECURE`/`SMTP_USER`/`SMTP_PASS`) ou `console` (regista em `email_outbox` e na consola). Em `auto`, escolhe Resend se houver chave, SMTP se houver host, senão consola. O resultado (`provider`, `status: sent|logged|failed`) fica em `email_outbox` (sem corpo nem token) e, quando aplicável, em `emailDelivery` na resposta; uma falha do fornecedor não faz falhar a operação.
 
 ---
 
@@ -106,13 +128,13 @@ Altera o e-mail de acesso do próprio utilizador (inclui o superadministrador). 
 ### `POST /api/users` — admin (convidar docente/director)
 Deixa de criar contas directamente: cria um **convite de pré-registo** (`Invitation`, estado `pending`) para um professor ou director institucional. A conta só nasce quando o convidado concluir `POST /api/auth/register` com este e-mail. Exige licença activa na instituição.
 **Body**: `{ "name", "email", "role": "teacher"|"admin" }`
-- `201` → `Invitation` (`{ id, institutionId, classId, className, email, name, role, status, invitedBy, invitedByName, createdAt, acceptedAt, revokedAt }`)
+- `201` → `Invitation` (`{ id, institutionId, classId, className, email, name, role, status, invitedBy, invitedByName, createdAt, acceptedAt, revokedAt }`); é enviado um e-mail de convite com a ligação para `/registo`.
 - `400` papel inválido (ex.: `student` — estudantes são adicionados na turma; `superadmin` proibido) · `403` sem licença activa · `409` já existe conta ou convite pendente para o e-mail
 - (Superadmin não tem instituição associada: esta rota destina-se ao director institucional.)
 
 ### `PATCH /api/users/:id` — admin (da sua instituição)
 **Body (parcial)**: `{ "name"?, "status"? ("active"|"suspended"), "password"? }`
-- `200` → `UserRow` · `400` tentar alterar `role` (o perfil vem do convite e é imutável), suspender-se a si próprio ou deixar a instituição sem director institucional activo · `404` utilizador de outra instituição.
+- `200` → `UserRow` · `400` tentar alterar `role` (o perfil vem do convite e é imutável), suspender-se a si próprio ou deixar a instituição sem director institucional activo · `404` utilizador de outra instituição. Repor a palavra-passe ou suspender a conta incrementa `token_version` e revoga as sessões activas; repor a palavra-passe invalida pedidos de reposição pendentes.
 
 ### `GET /api/platform/users` — superadmin (gestão global)
 **Query**: `institutionId?`, `role?` (`admin`|`teacher`|`student`), `q?` (nome/e-mail)
@@ -127,15 +149,19 @@ Cria uma conta institucional **sem convite**. Destina-se à recuperação de ace
 
 ### `PATCH /api/platform/users/:id` — superadmin (gestão global)
 **Body (parcial)**: `{ "name"?, "email"?, "status"? ("active"|"suspended"), "password"? }`
-- `200` → `PlatformUser`; alterações de e-mail/palavra-passe mudam de imediato as credenciais de login; e-mail em uso → `409`; eventual convite pendente para o novo e-mail é revogado; auditoria `platform.user.update`.
-- `400` validação · `404` conta inexistente, de outra natureza ou o próprio superadmin. `role` e `institutionId` são imutáveis (ignorados na validação). Suspender invalida sessões activas de imediato; reactivar repõe o acesso. Repor palavra-passe não revoga JWT já emitidos.
+- `200` → `PlatformUser`; alterações de e-mail/palavra-passe mudam de imediato as credenciais de login; e-mail em uso → `409`; eventual convite pendente para o novo e-mail é revogado; auditoria `platform.user.update`. Alterar o e-mail marca-o como verificado (conta directa) e cancela confirmações pendentes; alterar e-mail, repor palavra-passe ou suspender a conta incrementa `token_version` e revoga todas as sessões activas.
+- `400` validação · `404` conta inexistente, de outra natureza ou o próprio superadmin. `role` e `institutionId` são imutáveis (ignorados na validação). Suspender invalida sessões activas de imediato; reactivar repõe o acesso.
 
 ### `GET /api/invitations` — admin (instituição)
 - `200` → `Invitation[]` — convites com estado `pending` da instituição (docentes/directores convidados e estudantes ainda sem conta, com `className`).
 
-### `DELETE /api/invitations/:id` — admin ou professor titular (apenas convites de estudante das suas turmas)
-- Revoga um convite pendente (`status = 'revoked'`, `revokedAt`); o convidado deixa de poder criar conta com esse e-mail.
-- `200 { message }` · `400` convite já não está pendente · `403` professor a tentar revogar convite de docente/director ou de turma alheia · `404` convite inexistente ou de outra instituição.
+### `DELETE /api/invitations/:id` — admin ou professor (apenas convites de estudante)
+- Revoga um convite pendente (`status = 'revoked'`, `revokedAt`); o convidado deixa de poder criar conta com esse e-mail. Qualquer professor da instituição pode revogar convites de **estudante**; convites de docente/director só pelo admin.
+- `200 { message }` · `400` convite já não está pendente · `403` professor a tentar revogar convite de docente/director · `404` convite inexistente ou de outra instituição.
+
+### `POST /api/invitations/:id/resend` — admin ou professor (apenas convites de estudante)
+- Reenvia o e-mail do convite pendente para o endereço convidado (regista auditoria `invitation.resend`).
+- `200 { message }` · `400`/`403` convite não pendente ou sem permissão · `404` convite inexistente ou de outra instituição.
 
 ---
 
@@ -155,7 +181,7 @@ Cria uma conta institucional **sem convite**. Destina-se à recuperação de ace
 - `200 { message }` · `409` se existirem turmas associadas (curso em uso)
 
 ### `GET /api/classes` — autenticado
-- `admin`: todas as turmas da instituição; `teacher`: turmas onde é titular; `student`: turmas onde está inscrito (`enrolled: true`).
+- `admin`: todas as turmas da instituição; `teacher`: todas as turmas da instituição (as suas e as dos colegas); `student`: turmas onde está inscrito (`enrolled: true`).
 - `200` → `ClassRoom[]` (`{ id, institutionId, name, academicYear, semester, description, courseId, courseName, courseCode, teacherId, teacherName, createdAt, studentCount, activityCount, enrolled? }`)
 
 ### `POST /api/classes` — teacher / admin
@@ -163,9 +189,9 @@ Cria uma conta institucional **sem convite**. Destina-se à recuperação de ace
 - Teacher cria com `teacherId = próprio`; admin pode indicar `teacherId` (docente activo da instituição).
 - `201` → `ClassRoom` · `400` curso/docente inválido
 
-### `GET /api/classes/:id` — admin, docente titular ou estudante inscrito
-- `200` → `ClassDetail` (inclui `students: ClassStudent[]`, `invitations: Invitation[]` — convites de estudante pendentes da turma, vazio para estudantes —, `activities: Activity[]`, `activityCount`); estudante só vê actividades publicadas/encerradas e `enrolled: true`.
-- `403` docente não titular / estudante não inscrito · `404` outra instituição
+### `GET /api/classes/:id` — admin, qualquer docente da instituição ou estudante inscrito
+- `200` → `ClassDetail` (inclui `students: ClassStudent[]`, `invitations: Invitation[]` — convites de estudante pendentes da turma, vazio para estudantes —, `activities: Activity[]`, `activityCount`); estudante só vê actividades publicadas/encerradas e `enrolled: true`. Docentes de turmas alheias vêem a turma, estudantes e actividades publicadas dos colegas (sem submissões nem rascunhos).
+- `403` estudante não inscrito · `404` outra instituição
 
 ### `PATCH /api/classes/:id` — admin ou docente titular
 **Body (parcial)**: `{ "name"?, "courseId"?, "academicYear"?, "semester"?, "description"?, "teacherId"? }` (só admin altera `teacherId`)
@@ -174,14 +200,14 @@ Cria uma conta institucional **sem convite**. Destina-se à recuperação de ace
 ### `DELETE /api/classes/:id` — admin ou docente titular
 - `200 { message }`
 
-### `POST /api/classes/:id/students` — admin ou docente titular
+### `POST /api/classes/:id/students` — admin ou **qualquer docente da instituição**
 **Body**: `{ "email": "email", "name"?: "string (2–120)" }`
 - Se já existir **estudante activo** com esse e-mail na instituição → inscreve-o imediatamente na turma.
-- Se o e-mail não tiver conta → exige `name` e cria um **convite de estudante** (`role: 'student'`, `classId` = esta turma) que fica pendente até o estudante concluir `/registo`; nesse momento é inscrito automaticamente. Exige licença activa.
+- Se o e-mail não tiver conta → exige `name` e cria um **convite de estudante** (`role: 'student'`, `classId` = esta turma) que fica pendente até o estudante concluir `/registo`; nesse momento é inscrito automaticamente. Exige licença activa e envia um e-mail de convite com a ligação para `/registo`.
 - `201` → `{ students: ClassStudent[], invitations: Invitation[] }` (listas actualizadas)
-- `400` e-mail sem conta e sem `name`, ou estudante suspenso · `404` e-mail pertencente a outra instituição · `409` estudante já inscrito, conta com outro papel (ex.: docente) ou já existe convite pendente para o e-mail · `403` professor não titular.
+- `400` e-mail sem conta e sem `name`, ou estudante suspenso · `404` e-mail pertencente a outra instituição · `409` estudante já inscrito, conta com outro papel (ex.: docente) ou já existe convite pendente para o e-mail. A edição/eliminação da turma (`PATCH/DELETE /api/classes/:id`) continua restrita ao docente titular e ao admin.
 
-### `DELETE /api/classes/:id/students/:studentId` — admin ou docente titular
+### `DELETE /api/classes/:id/students/:studentId` — admin ou qualquer docente da instituição
 - `200` → `{ students: ClassStudent[], invitations: Invitation[] }` · `404` não inscrito
 
 ---
@@ -192,11 +218,12 @@ Cria uma conta institucional **sem convite**. Destina-se à recuperação de ace
 **Query**: `status?` (`draft`|`published`|`closed`), `q?`, `classId?`
 - `200` → `Activity[]` (`{ id, institutionId, classId, className, title, description, labId, maxGrade, dueDate, status, authorId, authorName, createdAt, updatedAt, submissionCount?, gradedCount?, enrollmentCount?, mySubmission? }`)
 - Estudantes só vêem actividades publicadas/encerradas das turmas onde estão inscritos, com `mySubmission` preenchido.
-- Docentes vêem actividades das suas turmas; admin vê todas da instituição.
+- Docentes vêem actividades das suas turmas e aquelas de que são autores; admin vê todas da instituição.
 
 ### `GET /api/activities/:id` — autenticado
 - Estudante inscrito: `ActivityDetail` com `mySubmission` e sem lista de submissões (`403` se não inscrito; `404` rascunho).
-- Docente responsável/admin: `ActivityDetail` com `submissions: Submission[]` (`403` se não for responsável; `404` outra instituição).
+- Docente responsável/admin: `ActivityDetail` com `submissions: Submission[]`.
+- Outro docente da instituição: `ActivityDetail` **sem `submissions`** para actividades publicadas/encerradas (rascunhos de colegas → `403`; outra instituição → `404`).
 
 ### `POST /api/activities` — teacher / admin com gestão da turma
 **Body**: `{ "classId", "title" (2–180), "description"?, "labId"? (validado contra o catálogo), "maxGrade"? (0.1–100, default 20), "dueDate"? (ISO ou null), "status"?: "draft"|"published"|"closed" (default "published") }`
@@ -216,7 +243,7 @@ Cria uma conta institucional **sem convite**. Destina-se à recuperação de ace
 - Notifica o autor da actividade.
 
 ### `GET /api/activities/:id/submissions` — teacher responsável / admin
-- `200` → `Submission[]` · `403` estudantes ou docente não responsável · `404` outra instituição
+- `200` → `Submission[]` · `403` estudantes ou docente não responsável (inclui colegas da mesma instituição) · `404` outra instituição
 
 ### `PATCH /api/submissions/:id/grade` — teacher responsável / admin
 **Body**: `{ "status"?: "graded"|"returned" (default "graded"), "grade"?: number (0..maxGrade; obrigatório se graded), "feedback"?: "string (<=4000)" }`

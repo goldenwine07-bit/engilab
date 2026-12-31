@@ -5,6 +5,7 @@ import MainLayout from './components/layout/MainLayout'
 import { PageLoader } from './components/ui'
 import { Login } from './pages/auth/Login'
 import { Register } from './pages/auth/Register'
+import { ConfirmEmail } from './pages/auth/ConfirmEmail'
 import { ForgotPassword } from './pages/auth/ForgotPassword'
 import { ResetPassword } from './pages/auth/ResetPassword'
 import { Dashboard } from './pages/Dashboard'
@@ -35,6 +36,7 @@ export function App() {
         {/* Área pública */}
         <Route path="/login" element={<Login />} />
         <Route path="/registo" element={<Register />} />
+        <Route path="/confirmar-email" element={<ConfirmEmail />} />
         <Route path="/recuperar-password" element={<ForgotPassword />} />
         <Route path="/redefinir-password" element={<ResetPassword />} />
 

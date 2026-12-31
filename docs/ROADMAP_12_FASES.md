@@ -37,7 +37,7 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 | **Objectivo** | Suportar várias instituições com isolamento. |
 | **Entregáveis principais** | Tabelas de instituições, utilizadores, cursos, turmas e matrículas; RLS e políticas. |
 | **Critério de conclusão** | Testes demonstram que uma instituição não acede aos dados de outra. |
-| **Status** | ✅ Parcial — SQLite live tem 2 instituições (inst-uem, inst-ispt) com licença activa sem prazo. Modelo fechado de contas por convite (estudante via turma, docente/director via instituição) e gate de licença activa implementados na API, UI e testes. O superadministrador é uma conta global sem instituição, não depende de licenças e gere instituições, licenças e todas as contas institucionais (directores, professores e estudantes), incluindo criação directa e reposição de acessos. Migrações Supabase 0001/0002/0003 criadas mas não aplicadas a Postgres real. Isolamento testado via API (contas UEM/ISPT respeitam boundaries). RLS SQL ainda não validado em Postgres. |
+| **Status** | ✅ Parcial — base Neon live tem 2 instituições (inst-uem, inst-ispt) com licença activa sem prazo. Modelo fechado de contas por convite (estudante via turma, docente/director via instituição) e gate de licença activa implementados na API, UI e testes. O superadministrador é uma conta global sem instituição, não depende de licenças e gere instituições, licenças e todas as contas institucionais (directores, professores e estudantes), incluindo criação directa e reposição de acessos. Migrações Supabase 0001/0002/0003 criadas mas não aplicadas a Postgres real. Isolamento testado via API (contas UEM/ISPT respeitam boundaries). RLS SQL ainda não validado em Postgres. |
 
 ---
 
@@ -136,7 +136,7 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 | **Objectivo** | Preparar operação sustentável. |
 | **Entregáveis principais** | Hospedagem, backups, monitorização, documentação, suporte e planos. |
 | **Critério de conclusão** | Checklist de segurança, disponibilidade, desempenho e operação aprovada. |
-| **Status** | ⚠️ Parcial — Base PostgreSQL provisionada na Neon (`EngiLab`, `raspy-sunset-54261633`, base `EngiLabdb`) com esquema (`neon/schema.sql`) e 213 registos sincronizados do SQLite (30/12/2026). Faltam: adaptar o runtime da API de SQLite para Postgres, backups, monitorização (Prometheus/Grafana), domínio/SSL, deploy e política de planos. |
+| **Status** | ⚠️ Parcial — Base PostgreSQL na Neon (`EngiLab`, `raspy-sunset-54261633`, base `EngiLabdb`) com esquema `neon/schema.sql` (17 tabelas) e API a correr sobre Postgres em runtime (31/12/2026). Faltam: backups, monitorização (Prometheus/Grafana), domínio/SSL, deploy, credenciais reais de e-mail e política de planos. |
 
 ---
 
@@ -146,7 +146,7 @@ O roadmap divide o desenvolvimento do EngiLab em 12 fases consecutivas, desde a 
 |------|--------|
 | 1. Fundação e interface | ✅ |
 | 2. Backend e autenticação | ✅ |
-| 3. Modelo institucional | ✅ (SQLite em runtime; PostgreSQL Neon `EngiLab` provisionado e sincronizado) |
+| 3. Modelo institucional | ✅ (PostgreSQL Neon `EngiLab` em runtime) |
 | 4. Gestão académica | ✅ |
 | 5. Motor de simulação | ✅ |
 | 6. Laboratórios de Electrónica | ✅ |

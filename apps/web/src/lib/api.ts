@@ -22,12 +22,15 @@ export function setToken(token: string | null): void {
 export class ApiError extends Error {
   status: number
   details: string[]
+  /** Código legível devolvido pela API (ex.: EMAIL_NOT_VERIFIED). */
+  code?: string
 
-  constructor(status: number, message: string, details: string[] = []) {
+  constructor(status: number, message: string, details: string[] = [], code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.details = details
+    this.code = code
   }
 }
 
@@ -82,10 +85,12 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (!response.ok) {
     let message = `O pedido falhou (código ${response.status}).`
     let details: string[] = []
+    let code: string | undefined
     try {
       const data = (await response.json()) as Partial<ApiErrorBody>
       if (typeof data.message === 'string' && data.message.trim()) message = data.message
       if (Array.isArray(data.details)) details = data.details.filter((item): item is string => typeof item === 'string')
+      if (typeof data.code === 'string') code = data.code
     } catch {
       // corpo não JSON
     }
@@ -93,7 +98,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       setToken(null)
       window.dispatchEvent(new Event('engilab:unauthorized'))
     }
-    throw new ApiError(response.status, message, details)
+    throw new ApiError(response.status, message, details, code)
   }
 
   if (response.status === 204) return undefined as T

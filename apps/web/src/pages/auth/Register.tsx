@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, MailCheck } from 'lucide-react'
+import { ArrowRight, CheckCircle2, MailCheck } from 'lucide-react'
+import type { RegisterResponse } from '@engilab/shared'
 import { AuthShell } from '../../components/layout/AuthShell'
 import { Alert, Button, Field, Input } from '../../components/ui'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorMessage } from '../../lib/api'
+import { localPathFromUrl } from '../../lib/urls'
 
 export function Register() {
   const { user, register } = useAuth()
@@ -15,6 +17,7 @@ export function Register() {
   const [confirm, setConfirm] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<RegisterResponse | null>(null)
 
   useEffect(() => {
     if (user) navigate('/', { replace: true })
@@ -29,13 +32,84 @@ export function Register() {
     if (password !== confirm) return setError('As palavras-passe não coincidem.')
     setSubmitting(true)
     try {
-      await register({ name: name.trim(), email: email.trim(), password })
-      navigate('/', { replace: true })
+      const response = await register({ name: name.trim(), email: email.trim(), password })
+      setResult(response)
     } catch (err) {
       setError(errorMessage(err, 'Não foi possível criar a conta.'))
     } finally {
       setSubmitting(false)
     }
+  }
+
+  if (result) {
+    const confirmationPath = localPathFromUrl(result.devConfirmationUrl)
+    const failed = result.emailDelivery?.status === 'failed'
+    return (
+      <AuthShell
+        title="Confirme o seu e-mail"
+        subtitle="A conta foi criada, mas o acesso só fica activo depois de confirmar o endereço de e-mail."
+        footer={
+          <>
+            Já confirmou o e-mail?{' '}
+            <Link to="/login" className="font-semibold text-emerald-700 hover:text-emerald-800">
+              Iniciar sessão
+            </Link>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+            <CheckCircle2 size={22} className="mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-emerald-900">Conta criada para {result.email}</p>
+              <p className="mt-1 text-sm leading-relaxed text-emerald-800">{result.message}</p>
+            </div>
+          </div>
+
+          {failed ? (
+            <Alert tone="warning" title="Não foi possível enviar o e-mail agora">
+              O serviço de e-mail não respondeu. Pode pedir um novo envio na página de confirmação ou tentar novamente
+              mais tarde.
+            </Alert>
+          ) : result.emailDelivery?.status === 'logged' ? (
+            <Alert tone="info" title="Envio de e-mail em modo de desenvolvimento">
+              Não existe um fornecedor de e-mail configurado neste ambiente. O pedido ficou registado no servidor; em
+              produção configure SMTP ou Resend para receber o e-mail real.
+            </Alert>
+          ) : (
+            <Alert tone="info" title="Verifique a sua caixa de entrada">
+              A ligação de confirmação é válida durante 24 horas. Se não a encontrar, verifique a pasta de correio não
+              desejado.
+            </Alert>
+          )}
+
+          {confirmationPath && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+              <p className="text-xs font-bold uppercase tracking-wide text-amber-700">Ambiente de desenvolvimento</p>
+              <p className="mt-1.5 text-sm leading-relaxed text-amber-900">
+                Como não há e-mail real configurado, use a ligação abaixo para confirmar a conta:
+              </p>
+              <Button
+                className="mt-3"
+                variant="dark"
+                size="sm"
+                onClick={() => navigate(confirmationPath)}
+                icon={<MailCheck size={15} />}
+              >
+                Confirmar e-mail agora
+              </Button>
+            </div>
+          )}
+
+          <Link
+            to="/login"
+            className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700"
+          >
+            Ir para o início de sessão
+          </Link>
+        </div>
+      </AuthShell>
+    )
   }
 
   return (
@@ -114,8 +188,9 @@ export function Register() {
           Criar conta
         </Button>
         <p className="text-center text-xs leading-relaxed text-slate-400">
-          O perfil (estudante, professor ou director institucional) e a instituição são definidos pelo convite. A
-          instituição tem de ter uma licença activa concedida pelo superadministrador da plataforma.
+          O perfil (estudante, professor ou director institucional) e a instituição são definidos pelo convite. Após o
+          registo receberá um e-mail de confirmação para activar o acesso. A instituição tem de ter uma licença activa
+          concedida pelo superadministrador da plataforma.
         </p>
       </form>
     </AuthShell>

@@ -4,32 +4,22 @@ import type { NotificationItem, NotificationsResponse } from '@engilab/shared'
 import { all, get, run, type Db } from '../db.js'
 import { getAccount, notFound, parse } from '../http.js'
 
-interface NotificationRow {
-  id: string
-  title: string
-  body: string
-  type: string
-  link: string | null
-  readAt: string | null
-  createdAt: string
-}
-
 const NOTIFICATION_SELECT = `
-  SELECT id, title, body, type, link, read_at AS readAt, created_at AS createdAt
+  SELECT id, title, body, type, link, read_at AS "readAt", created_at AS "createdAt"
   FROM notifications
 `
 
 export function registerNotificationRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/notifications', { preHandler: [app.authenticate] }, async (request): Promise<NotificationsResponse> => {
     const account = getAccount(request)
-    const items = all<NotificationRow>(
+    const items = await all<NotificationItem>(
       db,
       `${NOTIFICATION_SELECT} WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`,
       account.id,
     )
-    const unread = get<{ count: number }>(
+    const unread = await get<{ count: number }>(
       db,
-      'SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND read_at IS NULL',
+      'SELECT COUNT(*) AS "count" FROM notifications WHERE user_id = ? AND read_at IS NULL',
       account.id,
     )
     return { items, unreadCount: Number(unread?.count ?? 0) }
@@ -37,9 +27,9 @@ export function registerNotificationRoutes(app: FastifyInstance, db: Db): void {
 
   app.post('/api/notifications/read-all', { preHandler: [app.authenticate] }, async (request) => {
     const account = getAccount(request)
-    run(
+    await run(
       db,
-      "UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+      'UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL',
       new Date().toISOString(),
       account.id,
     )
@@ -49,7 +39,7 @@ export function registerNotificationRoutes(app: FastifyInstance, db: Db): void {
   app.patch('/api/notifications/:id/read', { preHandler: [app.authenticate] }, async (request): Promise<NotificationItem> => {
     const account = getAccount(request)
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const existing = get<NotificationItem>(
+    const existing = await get<NotificationItem>(
       db,
       `${NOTIFICATION_SELECT} WHERE id = ? AND user_id = ?`,
       id,
@@ -57,9 +47,15 @@ export function registerNotificationRoutes(app: FastifyInstance, db: Db): void {
     )
     if (!existing) throw notFound('Notificação não encontrada.')
     if (!existing.readAt) {
-      run(db, 'UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ?', new Date().toISOString(), id, account.id)
+      await run(
+        db,
+        'UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ?',
+        new Date().toISOString(),
+        id,
+        account.id,
+      )
     }
-    const updated = get<NotificationItem>(
+    const updated = await get<NotificationItem>(
       db,
       `${NOTIFICATION_SELECT} WHERE id = ? AND user_id = ?`,
       id,

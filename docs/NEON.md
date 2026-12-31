@@ -1,6 +1,6 @@
 # EngiLab — Neon (PostgreSQL)
 
-> **Estado**: base de dados PostgreSQL do EngiLab **criada e populada** no projecto Neon `EngiLab` (30/12/2026). A API local continua a usar SQLite (`apps/api/data/engilab.db`); a adaptação do runtime da API para Postgres/Neon é o passo seguinte (ver «Limitações»).
+> **Estado**: a base de dados PostgreSQL do EngiLab está no projecto Neon `EngiLab` e **a API usa-a em runtime** (data layer assíncrono com `pg`, sem SQLite). O esquema operacional está em `neon/schema.sql` e é aplicado de forma idempotente e aditiva por `scripts/neon-db.mjs`.
 
 ## 1. Projecto Neon
 
@@ -14,11 +14,11 @@
 | Base de dados | `EngiLabdb` (esquema `public`) |
 | Consola | <https://console.neon.tech/app/projects/raspy-sunset-54261633/> |
 
-> O projecto `dawn-night-35628362` (`my-neon-project`, `aws-eu-central-1`) existe na mesma organização, mas **não** é o projecto do EngiLab e não foi alterado. O projecto criado pelo utilizador com o nome «EngiLab» é `raspy-sunset-54261633`.
+> O projecto `dawn-night-35628362` (`my-neon-project`, `aws-eu-central-1`) existe na mesma organização, mas **não** é o projecto do EngiLab e não foi alterado.
 
 ### Ligação e ficheiros gerados
 
-Configuração feita com:
+Configuração inicial feita com:
 
 ```bash
 npx --yes neon@latest init -y --agent opencode \
@@ -31,48 +31,64 @@ O `neon init` criou/actualizou:
 - `.env.local` (na raiz, **ignorado pelo Git**) — credenciais do branch `production`: `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `NEON_BRANCH`, `NEON_BRANCH_ID`, `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL`, `NEON_REALTIME_URL`, `NEON_REALTIME_SECRET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `NEON_FUNCTION_HOST_SUFFIX`.
 - `.neon` (**ignorado pelo Git**) — `orgId`, `projectId`, `branch`.
 - `neon.ts` (versionado) — configuração declarativa `@neon/config/v1` (preview realtime, auth, bucket privado `uploads`). Os serviços declarados **ainda não foram provisionados** (`neon deploy` não foi executado).
-- `package.json` / `package-lock.json` — dependências `@neon/config`, `@neon/env` e `pg`.
+- `package.json` / `package-lock.json` — dependências `@neon/config`, `@neon/env` e `pg` (usado pela API e pelos scripts).
 - Configuração global do OpenCode (`~/.config/opencode/opencode.jsonc`) — servidor MCP `Neon` e skills `neon`, `neon-postgres`, `neon-auth`, `neon-functions`, `neon-object-storage`, `neon-realtime`, `neon-ai-gateway`.
 - Perfil `DEFAULT` da CLI Neon (`~/.config/neon/credentials.json`) — autenticado com a API key da conta `goldenwine07@gmail.com` (fora do repositório).
 
 > Nunca versionar `.env.local`, `.neon` ou chaves. O `.gitignore` já exclui `.env`, `.env.local`, `.env.*.local` e `.neon`.
 
-## 2. Esquema e dados
+## 2. Runtime da API sobre PostgreSQL
 
-O esquema está em `neon/schema.sql` e replica em PostgreSQL o modelo operacional da API local (`apps/api/src/db.ts`): mesmos nomes de tabelas/colunas, ids textuais e datas em texto ISO 8601. Diferenças: e-mails em `citext` (equivalente ao `COLLATE NOCASE` do SQLite), booleanos em `INTEGER` (0/1) e notas em `DOUBLE PRECISION`. Inclui `users.avatar_url` (URL da foto de perfil) e um `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT` para bases criadas antes das fotos de perfil.
+- `apps/api/src/db.ts` usa `pg` (`Pool`/`Client`) com helpers assíncronos `all`, `get`, `run` e `transaction` (contexto por `AsyncLocalStorage`). Os placeholders `?` das consultas são traduzidos para `$1, $2, …`; `BIGINT`/`COUNT(*)` são convertidos para `number`; booleanos continuam em `INTEGER` (0/1); notas em `DOUBLE PRECISION`; e-mails em `citext`.
+- A API liga a `DATABASE_URL` (ou `NEON_DATABASE_URL`); se a ligação não indicar `sslmode`, o cliente activa SSL para hosts remotos. Sem ligação configurada a API não arranca.
+- `migrate()` aplica `SCHEMA_SQL` (idêntico a `neon/schema.sql`, idempotente e aditivo) no início do servidor, salvo quando `buildApp` é chamado nos testes com `skipMigrate: true`.
+- Os testes (`apps/api/test/api.test.ts`) correm contra a Neon num **esquema temporário por suite**: criam um esquema-modelo semeado uma vez, clonam-no por `setup()` (via `search_path`) e apagam os esquemas no `after()`. Nunca tocam no esquema `public`.
+- `scripts/neon-db.mjs` aplica o esquema e verifica integridade directamente na ligação indicada por `NEON_DATABASE_URL`, `DATABASE_URL_UNPOOLED` ou `DATABASE_URL` (lida de `.env.local`/`.env`); nunca imprime credenciais.
 
-- **14 tabelas**: `institutions`, `courses`, `users`, `classes`, `class_enrollments`, `invitations`, `projects`, `experiments`, `materials`, `activities`, `submissions`, `notifications`, `password_resets`, `audit_logs`.
-- **35 índices**, **28 chaves estrangeiras** e as restrições `CHECK` do modelo (perfis, estados, planos, tipos de material, convite de estudante exige turma).
+## 3. Esquema e dados
+
+`neon/schema.sql` é o esquema operacional (também embutido em `apps/api/src/db.ts`):
+
+- **17 tabelas**: `institutions`, `courses`, `users`, `user_avatars`, `classes`, `class_enrollments`, `invitations`, `projects`, `experiments`, `materials`, `activities`, `submissions`, `notifications`, `password_resets`, `email_verifications`, `email_outbox`, `audit_logs`.
+- **40 índices**, **30 chaves estrangeiras** e as restrições `CHECK` do modelo (perfis, estados, planos, tipos de material, convite de estudante exige turma).
 - Índice único parcial `idx_invitations_pending_email` em `invitations(email) WHERE status = 'pending'`.
-- **213 registos** importados da BD SQLite live (`apps/api/data/engilab.db`), com contagens coincidentes: 2 instituições, 5 cursos, 16 utilizadores, 7 turmas, 12 inscrições, 4 convites, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 21 notificações, 1 pedido de reposição e 112 registos de auditoria. Última sincronização em 30/12/2026, após a remoção de uma conta de estudante antiga (com a respectiva notificação em cascata), a alteração do e-mail do superadmin (`superadmin@engilab.app` → `goldenwine07@gmail.com`), a adição da coluna `users.avatar_url`, o carregamento da foto de perfil do superadmin na interface e os últimos inícios de sessão registados durante a verificação.
-- **Fotos de perfil**: apenas o URL em `users.avatar_url` é replicado na Neon; os ficheiros de imagem ficam no disco local da API (`apps/api/data/uploads/avatars/`). A conta do superadmin tem uma foto WebP alojada localmente e o respectivo URL sincronizado em `users.avatar_url`.
-- Hashes scrypt das palavras-passe copiados tal e qual; verificação de login validada para contas de exemplo (superadmin, docente e estudantes).
-- Instituições com licença activa sem prazo: `inst-uem` (Universidade Agostinho Neto) e `inst-ispt` (Instituto Superior Politécnico de Katangoji).
+- **Fotos de perfil na base**: `user_avatars` guarda `user_id` (PK/FK para `users`), `mime_type`, `data BYTEA`, `size_bytes`, `sha256` e `updated_at`; `users.avatar_url` guarda o URL versionado `/uploads/avatars/<userId>?v=<timestamp>`. A rota pública `GET /uploads/avatars/:userId` lê os bytes da base e devolve `404` para versões antigas (o URL muda a cada substituição).
+- **Confirmação de e-mail**: `users.email_verified_at` (`NULL` = por confirmar), `users.token_version` (versão das sessões JWT), `email_verifications` (tokens de confirmação com hash, validade de 24 h e uso único) e `email_outbox` (registo dos envios: destinatário, assunto, tipo, fornecedor, estado `sent`/`logged`/`failed` e erro; não guarda o corpo nem o token).
+- Os dados da base live (`public`) foram migrados da antiga base SQLite e **actualizados por migração aditiva**: as contas existentes foram marcadas como verificadas (`email_verified_at = created_at`), `token_version` tem valor por omissão `0`, e a foto legada do superadmin foi importada para `user_avatars` (`--import-avatars`). Contagens actuais: 2 instituições licenciadas, 16 utilizadores (1 superadmin global + 10 UEM + 5 ISPT), 5 cursos, 7 turmas, 12 inscrições, 4 convites, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 21 notificações, 2 pedidos de reposição, 122 registos de auditoria, 1 foto em `user_avatars`, 0 contas por verificar e 1 e-mail registado em `email_outbox` (envio de consola).
 
-> A cópia para Neon é um **retrato** da BD SQLite no momento da sincronização. Alterações posteriores na API local (SQLite) só passam para Neon com `npm run db:neon:sync`.
+> A partir desta versão **a base live é a Neon**; já não existe sincronização a partir de SQLite. A API usa `DATABASE_URL` de `.env.local` em desenvolvimento e a mesma variável em produção.
 
-## 3. Comandos
+## 4. Comandos
 
 O script `scripts/neon-db.mjs` lê a ligação de `NEON_DATABASE_URL`, `DATABASE_URL_UNPOOLED` ou `DATABASE_URL` (ambiente, `.env.local` ou `.env`) e nunca imprime credenciais.
 
 ```bash
-# Aplicar o esquema e importar o SQLite se a base Neon estiver vazia
+# Aplicar/actualizar o esquema (idempotente e aditivo) e verificar
 npm run db:neon:init
 
-# Limpar as tabelas e reimportar tudo da BD SQLite local
-npm run db:neon:sync
+# O mesmo que init (migração aditiva, sem apagar dados)
+npm run db:neon:migrate
 
-# Apenas verificar contagens, integridade e estado do modelo
+# Apenas verificar tabelas/colunas, contagens, integridade e avisos
 npm run db:neon:verify
 
-# Opções adicionais
-node scripts/neon-db.mjs --schema-only
-node scripts/neon-db.mjs --sqlite apps/api/data/engilab.db --replace
+# Importar fotos legadas de apps/api/data/uploads/avatars para user_avatars
+node scripts/neon-db.mjs --import-avatars
+
+# Outras opções
+node scripts/neon-db.mjs --help
+node scripts/neon-db.mjs migrate --import-avatars
 ```
 
-## 4. Limitações e próximos passos
+O `verify` verifica as 17 tabelas e colunas obrigatórias (incluindo `user_avatars`, `email_verifications`, `email_outbox`, `users.email_verified_at`, `users.token_version`), chaves estrangeiras, convites pendentes duplicados, contas por verificar, e-mails falhados e avatares legados em disco. Termina com código `1` se detectar divergências.
 
-- **A API ainda corre sobre SQLite.** `apps/api/src/db.ts` usa `node:sqlite` (`DatabaseSync`) de forma síncrona em ~198 chamadas; passar a API para Postgres exige tornar as rotas/consultas assíncronas com `pg` (ou `@neondatabase/serverless`), traduzir placeholders `?` para `$n` e rever transacções. O esquema `neon/schema.sql` foi desenhado para minimizar esse trabalho.
-- **Serviços Neon Auth / Realtime / Object Storage** declarados em `neon.ts` não estão provisionados nem integrados; a autenticação continua a ser JWT própria da API com hashes scrypt.
+## 5. Testes contra Neon
+
+A suite usa a mesma ligação (`DATABASE_URL_UNPOOLED` se existir, senão `DATABASE_URL` da configuração) e cria um esquema temporário `engilab_test_*` / `engilab_tpl_*` por execução. O schema-modelo é semeado uma vez e clonado por cada teste, o que mantém o isolamento entre testes sem tocar nos dados de `public`. Por isso `npm test` requer ligação à Neon (definida em `.env.local` ou no ambiente) e demora alguns minutos devido à latência.
+
+## 6. Limitações e próximos passos
+
+- **Serviços Neon Auth / Realtime / Object Storage** declarados em `neon.ts` não estão provisionados nem integrados; a autenticação continua a ser JWT própria da API com hashes scrypt e as fotos de perfil são guardadas em `user_avatars` na própria base (não no bucket S3).
 - **Sem RLS no esquema Neon**: o isolamento institucional é garantido pelas queries da API (testado na suite); o RLS existe apenas nas migrações Supabase (`supabase/migrations/`), também não aplicadas.
 - **Sem backups/CI-CD** configurados para o projecto Neon; o plano Free permite ramos e restore do lado da Neon.
+- **Sem credenciais de e-mail reais** configuradas: com `MAIL_TRANSPORT=auto` e sem `RESEND_API_KEY`/`SMTP_HOST`, os e-mails ficam registados em `email_outbox`/consola e as ligações de confirmação são expostas em `devConfirmationUrl` quando `EXPOSE_RESET_TOKENS=true`. Configure SMTP ou Resend para envio real (ver `.env.example`).

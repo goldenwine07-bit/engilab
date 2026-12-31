@@ -1,12 +1,12 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type {
   ActivityDetail,
   AuthUser,
+  ChangeEmailResponse,
+  ChangePasswordResponse,
   ClassDetail,
   ClassRoom,
   ClassStudentsResponse,
@@ -15,25 +15,159 @@ import type {
   InstitutionInfo,
   Invitation,
   LoginResponse,
+  LogoutAllResponse,
   Material,
   NotificationsResponse,
   PlatformUser,
   ProjectDetail,
+  RegisterResponse,
   ReportsOverview,
+  ResendConfirmationResponse,
   SearchResults,
+  VerifyEmailResponse,
 } from '@engilab/shared'
 import { buildApp } from '../src/app.ts'
+import { loadConfig } from '../src/config.ts'
+import { SCHEMA_SQL, get, openDatabase, type Db } from '../src/db.ts'
+import { seedDemoData } from '../src/seed.ts'
 
 const DEMO_PASSWORD = 'EngiLab#2026'
 
+// A suite corre contra PostgreSQL (Neon) num schema temporário por teste. Um
+// schema-modelo é semeado uma única vez e clonado (estrutura + dados) para
+// cada teste, mantendo isolamento total sem repetir o seed em cada cenário.
+const TEST_DATABASE_URL =
+  process.env.TEST_DATABASE_URL ||
+  process.env.DATABASE_URL_UNPOOLED ||
+  loadConfig().databaseUrl
+
+const COPY_TABLES = [
+  'institutions',
+  'courses',
+  'users',
+  'classes',
+  'class_enrollments',
+  'invitations',
+  'projects',
+  'experiments',
+  'materials',
+  'activities',
+  'submissions',
+  'notifications',
+  'password_resets',
+  'audit_logs',
+  'user_avatars',
+  'email_verifications',
+  'email_outbox',
+]
+
+let adminPool: Db | null = null
+let templatePromise: Promise<string> | null = null
+let schemaCounter = 0
+const liveSchemas = new Set<string>()
+
+function admin(): Db {
+  if (!TEST_DATABASE_URL) {
+    throw new Error(
+      'Os testes precisam de uma base PostgreSQL/Neon (DATABASE_URL ou DATABASE_URL_UNPOOLED em .env.local).',
+    )
+  }
+  if (!adminPool) adminPool = openDatabase({ connectionString: TEST_DATABASE_URL })
+  return adminPool
+}
+
+async function ensureTemplate(): Promise<string> {
+  if (templatePromise) return templatePromise
+  templatePromise = (async () => {
+    const schema = `engilab_tpl_${process.pid}_${randomUUID().slice(0, 8)}`
+    liveSchemas.add(schema)
+    await admin().query(`CREATE SCHEMA ${schema}`)
+    const db = openDatabase({ connectionString: TEST_DATABASE_URL, schema })
+    try {
+      await db.query(SCHEMA_SQL)
+      await seedDemoData(db)
+    } finally {
+      await db.end()
+    }
+    return schema
+  })()
+  return templatePromise
+}
+
 async function setup(): Promise<FastifyInstance> {
-  const uploadsDir = mkdtempSync(join(tmpdir(), 'engilab-uploads-'))
-  const { app } = await buildApp({ dbPath: ':memory:', seed: true, exposeResetTokens: true, uploadsDir })
+  const template = await ensureTemplate()
+  const schema = `engilab_test_${process.pid}_${++schemaCounter}_${randomUUID().slice(0, 8)}`
+  liveSchemas.add(schema)
+  const copies = COPY_TABLES.map((table) => `INSERT INTO ${table} SELECT * FROM ${template}.${table};`).join('\n')
+  const client = await admin().connect()
+  try {
+    await client.query('BEGIN')
+    await client.query(`CREATE SCHEMA ${schema}`)
+    await client.query(`SET LOCAL search_path TO ${schema}, public`)
+    await client.query(`${SCHEMA_SQL}\n${copies}`)
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+
+  const { app } = await buildApp({
+    databaseUrl: TEST_DATABASE_URL,
+    dbSchema: schema,
+    skipMigrate: true,
+    seed: false,
+    exposeResetTokens: true,
+    mail: { transport: 'console' },
+  })
   app.addHook('onClose', async () => {
-    rmSync(uploadsDir, { recursive: true, force: true })
+    liveSchemas.delete(schema)
+    await admin().query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
   })
   await app.ready()
   return app
+}
+
+after(async () => {
+  if (!adminPool) return
+  try {
+    for (const schema of liveSchemas) {
+      await adminPool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+    }
+  } finally {
+    await adminPool.end()
+    adminPool = null
+  }
+})
+
+/** Extrai o token de uma ligação de confirmação devolvida em desenvolvimento/testes. */
+function tokenFromUrl(url: string | undefined): string {
+  assert.ok(url, 'deve ser devolvida uma ligação de confirmação em testes')
+  const token = new URL(url).searchParams.get('token')
+  assert.ok(token && token.length >= 32, 'token de confirmação inválido')
+  return token
+}
+
+async function verifyEmail(app: FastifyInstance, url: string | undefined): Promise<void> {
+  const token = tokenFromUrl(url)
+  const res = await call(app, 'POST', '/api/auth/verify-email', { payload: { token } })
+  assert.equal(res.statusCode, 200, `verify-email: ${res.body}`)
+  assert.ok((res.json() as VerifyEmailResponse).message.length > 10)
+}
+
+/** Registo de um convidado: cria a conta (sem sessão), confirma o e-mail e devolve o login. */
+async function registerAndVerify(
+  app: FastifyInstance,
+  payload: { name: string; email: string; password: string },
+): Promise<{ token: string; user: AuthUser }> {
+  const register = await call(app, 'POST', '/api/auth/register', { payload })
+  assert.equal(register.statusCode, 201, register.body)
+  const body = register.json() as RegisterResponse
+  assert.equal(body.requiresEmailVerification, true)
+  assert.equal(body.email, payload.email)
+  await verifyEmail(app, body.devConfirmationUrl)
+  return login(app, payload.email, payload.password)
 }
 
 function multipartFile(field: string, filename: string, contentType: string, data: Buffer) {
@@ -163,19 +297,60 @@ test('autenticação: login, perfil, registo, alteração e recuperação de pal
   })
   assert.equal(weak.statusCode, 400)
 
-  // O registo com o e-mail convidado cria a conta de estudante e inscreve-o automaticamente na turma
+  // O registo com o e-mail convidado cria a conta (sem sessão) e inscreve-o automaticamente na turma
   const register = await call(app, 'POST', '/api/auth/register', {
     payload: { name: 'Novo Estudante', email: 'novo@ispt.ac.mz', password: 'Password#2026' },
   })
   assert.equal(register.statusCode, 201, register.body)
-  const registered = register.json() as LoginResponse
-  assert.equal(registered.user.role, 'student')
-  assert.equal(registered.user.institution?.slug, 'ispt')
+  const registerBody = register.json() as RegisterResponse
+  assert.equal(registerBody.email, 'novo@ispt.ac.mz')
+  assert.equal(registerBody.requiresEmailVerification, true)
+  assert.equal(registerBody.emailDelivery?.provider, 'console')
+  assert.equal(registerBody.emailDelivery?.status, 'logged')
+  const firstConfirmationUrl = registerBody.devConfirmationUrl
+  assert.ok(firstConfirmationUrl?.includes('/confirmar-email?token='))
+  assert.equal('token' in registerBody, false)
+
+  // Enquanto o e-mail não for confirmado, o login é recusado com o código próprio
+  const blockedLogin = await call(app, 'POST', '/api/auth/login', {
+    payload: { email: 'novo@ispt.ac.mz', password: 'Password#2026' },
+  })
+  assert.equal(blockedLogin.statusCode, 403, blockedLogin.body)
+  assert.equal((blockedLogin.json() as { code?: string }).code, 'EMAIL_NOT_VERIFIED')
+
   const classAfterRegister = (await call(app, 'GET', '/api/classes/class-ispt-redes', { token: isptTeacher.token })).json() as ClassDetail
   assert.ok(classAfterRegister.students.some((item) => item.email === 'novo@ispt.ac.mz'))
   assert.equal(classAfterRegister.invitations.length, 0)
-  assert.equal((await call(app, 'GET', '/api/classes/class-ispt-redes', { token: registered.token })).statusCode, 200)
   assert.equal((await call(app, 'GET', '/api/invitations', { token: isptAdmin.token })).json().length, 0)
+
+  // Reenvio de confirmação: resposta genérica para e-mails desconhecidos, novo link válido para contas por confirmar
+  const resendUnknown = await call(app, 'POST', '/api/auth/resend-confirmation', {
+    payload: { email: 'nao.existe@ispt.ac.mz' },
+  })
+  assert.equal(resendUnknown.statusCode, 200)
+  assert.equal((resendUnknown.json() as ResendConfirmationResponse).devConfirmationUrl, undefined)
+  const resend = await call(app, 'POST', '/api/auth/resend-confirmation', {
+    payload: { email: 'Novo@ISPT.ac.mz' },
+  })
+  assert.equal(resend.statusCode, 200)
+  const resentUrl = (resend.json() as ResendConfirmationResponse).devConfirmationUrl
+  assert.ok(resentUrl && resentUrl !== firstConfirmationUrl)
+  // O link anterior deixa de ser válido após o reenvio
+  assert.equal(
+    (await call(app, 'POST', '/api/auth/verify-email', { payload: { token: tokenFromUrl(firstConfirmationUrl) } })).statusCode,
+    400,
+  )
+  await verifyEmail(app, resentUrl)
+  // O link confirmado não pode ser reutilizado
+  assert.equal(
+    (await call(app, 'POST', '/api/auth/verify-email', { payload: { token: tokenFromUrl(resentUrl) } })).statusCode,
+    400,
+  )
+
+  const registered = await login(app, 'novo@ispt.ac.mz', 'Password#2026')
+  assert.equal(registered.user.role, 'student')
+  assert.equal(registered.user.institution?.slug, 'ispt')
+  assert.equal((await call(app, 'GET', '/api/classes/class-ispt-redes', { token: registered.token })).statusCode, 200)
 
   const duplicate = await call(app, 'POST', '/api/auth/register', {
     payload: { name: 'Outro', email: 'novo@ispt.ac.mz', password: 'Password#2026' },
@@ -199,6 +374,11 @@ test('autenticação: login, perfil, registo, alteração e recuperação de pal
     payload: { currentPassword: 'Password#2026', newPassword: 'NovaPassword#2026' },
   })
   assert.equal(changed.statusCode, 200)
+  const changedBody = changed.json() as ChangePasswordResponse
+  assert.ok(changedBody.token.length > 20)
+  // A sessão anterior é revogada; o token devolvido mantém a sessão actual
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: registered.token })).statusCode, 401)
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: changedBody.token })).statusCode, 200)
   assert.equal((await call(app, 'POST', '/api/auth/login', { payload: { email: 'novo@ispt.ac.mz', password: 'Password#2026' } })).statusCode, 401)
   await login(app, 'novo@ispt.ac.mz', 'NovaPassword#2026')
 
@@ -221,6 +401,8 @@ test('autenticação: login, perfil, registo, alteração e recuperação de pal
     payload: { token: resetToken, newPassword: 'MaisUma#2026' },
   })
   assert.equal(reused.statusCode, 400)
+  // Redefinir a palavra-passe revoga todas as sessões existentes
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: changedBody.token })).statusCode, 401)
   const afterReset = await login(app, 'novo@ispt.ac.mz', 'OutraPassword#2026')
 
   // Alteração do e-mail de acesso (exige a palavra-passe actual)
@@ -247,19 +429,40 @@ test('autenticação: login, perfil, registo, alteração e recuperação de pal
     payload: { newEmail: 'Novo.Alterado@ISPT.ac.mz', currentPassword: 'OutraPassword#2026' },
   })
   assert.equal(changedEmail.statusCode, 200, changedEmail.body)
-  assert.equal((changedEmail.json() as { user: AuthUser }).user.email, 'novo.alterado@ispt.ac.mz')
-  // O e-mail antigo deixa de funcionar; o novo e a sessão existente continuam válidos
+  const changedEmailBody = changedEmail.json() as ChangeEmailResponse
+  assert.equal(changedEmailBody.email, 'novo.alterado@ispt.ac.mz')
+  assert.equal(changedEmailBody.requiresEmailVerification, true)
+  assert.ok(changedEmailBody.devConfirmationUrl)
+  // A sessão existente é revogada e o novo endereço tem de ser confirmado antes de entrar
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: afterReset.token })).statusCode, 401)
   assert.equal(
     (await call(app, 'POST', '/api/auth/login', { payload: { email: 'novo@ispt.ac.mz', password: 'OutraPassword#2026' } })).statusCode,
     401,
   )
-  await login(app, 'novo.alterado@ispt.ac.mz', 'OutraPassword#2026')
-  const meAfterEmail = await call(app, 'GET', '/api/auth/me', { token: afterReset.token })
+  const unconfirmedLogin = await call(app, 'POST', '/api/auth/login', {
+    payload: { email: 'novo.alterado@ispt.ac.mz', password: 'OutraPassword#2026' },
+  })
+  assert.equal(unconfirmedLogin.statusCode, 403)
+  assert.equal((unconfirmedLogin.json() as { code?: string }).code, 'EMAIL_NOT_VERIFIED')
+  await verifyEmail(app, changedEmailBody.devConfirmationUrl)
+  const afterEmailChange = await login(app, 'novo.alterado@ispt.ac.mz', 'OutraPassword#2026')
+  const meAfterEmail = await call(app, 'GET', '/api/auth/me', { token: afterEmailChange.token })
   assert.equal(meAfterEmail.statusCode, 200)
   assert.equal((meAfterEmail.json() as { user: AuthUser }).user.email, 'novo.alterado@ispt.ac.mz')
 
-  // Conta suspensa não pode iniciar sessão
-  const suspend = await call(app, 'PATCH', `/api/users/${afterReset.user.id}`, {
+  // Terminar as outras sessões mantém apenas a sessão actual (token novo)
+  const secondSession = await login(app, 'novo.alterado@ispt.ac.mz', 'OutraPassword#2026')
+  const logoutAll = await call(app, 'POST', '/api/auth/logout-all', { token: afterEmailChange.token })
+  assert.equal(logoutAll.statusCode, 200, logoutAll.body)
+  const logoutBody = logoutAll.json() as LogoutAllResponse
+  assert.ok(logoutBody.token.length > 20)
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: afterEmailChange.token })).statusCode, 401)
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: secondSession.token })).statusCode, 401)
+  const currentSession = await call(app, 'GET', '/api/auth/me', { token: logoutBody.token })
+  assert.equal(currentSession.statusCode, 200)
+
+  // Conta suspensa não pode iniciar sessão e as sessões activas são revogadas
+  const suspend = await call(app, 'PATCH', `/api/users/${afterEmailChange.user.id}`, {
     token: isptAdmin.token,
     payload: { status: 'suspended' },
   })
@@ -268,7 +471,7 @@ test('autenticação: login, perfil, registo, alteração e recuperação de pal
     payload: { email: 'novo.alterado@ispt.ac.mz', password: 'OutraPassword#2026' },
   })
   assert.equal(suspendedLogin.statusCode, 403)
-  const suspendedSession = await call(app, 'GET', '/api/auth/me', { token: afterReset.token })
+  const suspendedSession = await call(app, 'GET', '/api/auth/me', { token: logoutBody.token })
   assert.equal(suspendedSession.statusCode, 401)
 })
 
@@ -318,7 +521,7 @@ test('foto de perfil: carregar, substituir, servir, listar e remover', async (t)
   assert.equal(uploaded.statusCode, 200, uploaded.body)
   const uploadedUser = (uploaded.json() as { user: AuthUser }).user
   assert.ok(uploadedUser.avatarUrl)
-  assert.match(uploadedUser.avatarUrl, /^\/uploads\/avatars\/[0-9a-f-]+\.png$/)
+  assert.match(uploadedUser.avatarUrl, /^\/uploads\/avatars\/usr-student-uem\?v=/)
 
   // A imagem é servida publicamente com o tipo e os bytes correctos
   const served = await call(app, 'GET', uploadedUser.avatarUrl)
@@ -340,7 +543,7 @@ test('foto de perfil: carregar, substituir, servir, listar e remover', async (t)
   const enrolled = (classDetail.json() as ClassDetail).students.find((item) => item.id === student.user.id)
   assert.equal(enrolled?.avatarUrl, uploadedUser.avatarUrl)
 
-  // Substituir por JPEG remove o ficheiro antigo
+  // Substituir por JPEG invalida o URL anterior
   const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('engilab-jpeg')])
   const replaceForm = multipartFile('photo', 'avatar.jpg', 'image/jpeg', jpeg)
   const replaced = await app.inject({
@@ -353,8 +556,9 @@ test('foto de perfil: carregar, substituir, servir, listar e remover', async (t)
   const replacedUrl = (replaced.json() as { user: AuthUser }).user.avatarUrl
   assert.ok(replacedUrl)
   assert.notEqual(replacedUrl, uploadedUser.avatarUrl)
-  assert.match(replacedUrl, /\.jpg$/)
+  assert.match(replacedUrl, /^\/uploads\/avatars\/usr-student-uem\?v=/)
   assert.equal((await call(app, 'GET', uploadedUser.avatarUrl)).statusCode, 404)
+  assert.equal((await call(app, 'GET', '/uploads/avatars/usr-student-uem')).statusCode, 200)
   const servedJpeg = await call(app, 'GET', replacedUrl)
   assert.equal(servedJpeg.statusCode, 200)
   assert.equal(servedJpeg.headers['content-type'], 'image/jpeg')
@@ -373,7 +577,7 @@ test('foto de perfil: carregar, substituir, servir, listar e remover', async (t)
   const meAfterBig = await call(app, 'GET', '/api/auth/me', { token: student.token })
   assert.equal((meAfterBig.json() as { user: AuthUser }).user.avatarUrl, replacedUrl)
 
-  // Remover foto apaga o ficheiro e limpa o perfil
+  // Remover foto apaga a imagem da base de dados e limpa o perfil
   const removed = await call(app, 'DELETE', '/api/auth/me/photo', { token: student.token })
   assert.equal(removed.statusCode, 200)
   assert.equal((removed.json() as { user: AuthUser }).user.avatarUrl, null)
@@ -857,9 +1061,10 @@ test('fluxo académico completo: turma, matrícula, actividade, submissão, aval
   assert.equal(createdClass.studentCount, 0)
   assert.equal(createdClass.activityCount, 0)
 
-  // Outro docente não pode gerir a turma
+  // Outro docente não pode gerir a turma (editar/eliminar), mas pode consultá-la
   assert.equal((await call(app, 'PATCH', `/api/classes/${createdClass.id}`, { token: otherTeacher.token, payload: { name: 'X' } })).statusCode, 403)
-  assert.equal((await call(app, 'GET', `/api/classes/${createdClass.id}`, { token: otherTeacher.token })).statusCode, 403)
+  assert.equal((await call(app, 'DELETE', `/api/classes/${createdClass.id}`, { token: otherTeacher.token })).statusCode, 403)
+  assert.equal((await call(app, 'GET', `/api/classes/${createdClass.id}`, { token: otherTeacher.token })).statusCode, 200)
   // A docente titular actualiza a turma
   const classPatch = await call(app, 'PATCH', `/api/classes/${createdClass.id}`, { token: teacher.token, payload: { description: 'Turma prática de electrónica.' } })
   assert.equal(classPatch.statusCode, 200)
@@ -894,14 +1099,25 @@ test('fluxo académico completo: turma, matrícula, actividade, submissão, aval
   assert.equal(teacherClassBefore.invitations.length, 1)
   // Conta com outro papel não pode ser adicionada como estudante
   assert.equal((await call(app, 'POST', `/api/classes/${createdClass.id}/students`, { token: teacher.token, payload: { email: 'docente@uem.ac.mz' } })).statusCode, 409)
-  assert.equal((await call(app, 'POST', `/api/classes/${createdClass.id}/students`, { token: otherTeacher.token, payload: { email: 'dina@uem.ac.mz' } })).statusCode, 403)
+  // Qualquer docente da instituição pode adicionar e remover estudantes numa turma alheia
+  const otherAdds = await call(app, 'POST', `/api/classes/${createdClass.id}/students`, {
+    token: otherTeacher.token,
+    payload: { email: 'eduardo@uem.ac.mz' },
+  })
+  assert.equal(otherAdds.statusCode, 201, otherAdds.body)
+  assert.ok((otherAdds.json() as ClassStudentsResponse).students.some((item) => item.email === 'eduardo@uem.ac.mz'))
+  const eduardoClass = await call(app, 'GET', `/api/classes/${createdClass.id}`, { token: (await login(app, 'eduardo@uem.ac.mz')).token })
+  assert.equal(eduardoClass.statusCode, 200)
+  const otherRemoves = await call(app, 'DELETE', `/api/classes/${createdClass.id}/students/usr-student-uem-3`, { token: otherTeacher.token })
+  assert.equal(otherRemoves.statusCode, 200, otherRemoves.body)
+  assert.equal((await call(app, 'GET', `/api/classes/${createdClass.id}`, { token: (await login(app, 'eduardo@uem.ac.mz')).token })).statusCode, 403)
 
   // O convidado inscreve-se em /registo → conta criada com o perfil do convite e inscrição automática na turma
-  const registerInvited = await call(app, 'POST', '/api/auth/register', {
-    payload: { name: 'Estudante Convidado', email: 'inexistente@uem.ac.mz', password: 'Password#2026' },
+  const invitedUser = await registerAndVerify(app, {
+    name: 'Estudante Convidado',
+    email: 'inexistente@uem.ac.mz',
+    password: 'Password#2026',
   })
-  assert.equal(registerInvited.statusCode, 201, registerInvited.body)
-  const invitedUser = registerInvited.json() as LoginResponse
   assert.equal(invitedUser.user.role, 'student')
   assert.equal(invitedUser.user.institutionId, 'inst-uem')
   const classAfterInvite = (await call(app, 'GET', `/api/classes/${createdClass.id}`, { token: teacher.token })).json() as ClassDetail
@@ -1004,8 +1220,10 @@ test('fluxo académico completo: turma, matrícula, actividade, submissão, aval
   const teacherDetail = (await call(app, 'GET', `/api/activities/${draft.id}`, { token: teacher.token })).json() as ActivityDetail
   assert.equal(teacherDetail.submissions?.length, 1)
   assert.equal(teacherDetail.submissions?.[0]?.id, submission.id)
-  // Outro docente não acede
-  assert.equal((await call(app, 'GET', `/api/activities/${draft.id}`, { token: otherTeacher.token })).statusCode, 403)
+  // Outro docente pode consultar a actividade publicada em modo leitura, sem submissões nem poderes de edição
+  const otherTeacherView = await call(app, 'GET', `/api/activities/${draft.id}`, { token: otherTeacher.token })
+  assert.equal(otherTeacherView.statusCode, 200)
+  assert.equal((otherTeacherView.json() as ActivityDetail).submissions, undefined)
   assert.equal((await call(app, 'PATCH', `/api/activities/${draft.id}`, { token: otherTeacher.token, payload: { title: 'X' } })).statusCode, 403)
   // Administrador acede a toda a instituição
   assert.equal((await call(app, 'GET', `/api/activities/${draft.id}`, { token: admin.token })).statusCode, 200)
@@ -1310,15 +1528,15 @@ test('administração institucional: utilizadores, cursos e regras de protecçã
   const uemTeacher = await login(app, 'docente@uem.ac.mz')
   assert.equal((await call(app, 'GET', '/api/invitations', { token: uemTeacher.token })).statusCode, 403)
 
-  // O convidado cria a conta em /registo com o e-mail convidado → perfil de professor atribuído pelo convite
-  const registerTeacher = await call(app, 'POST', '/api/auth/register', {
-    payload: { name: 'Novo Docente', email: 'novo.docente@uem.ac.mz', password: 'Password#2026' },
+  // O convidado cria a conta em /registo com o e-mail convidado e confirma-o → perfil de professor atribuído pelo convite
+  const registeredTeacher = await registerAndVerify(app, {
+    name: 'Novo Docente',
+    email: 'novo.docente@uem.ac.mz',
+    password: 'Password#2026',
   })
-  assert.equal(registerTeacher.statusCode, 201, registerTeacher.body)
-  const createdUser = (registerTeacher.json() as LoginResponse).user
+  const createdUser = registeredTeacher.user
   assert.equal(createdUser.role, 'teacher')
   assert.equal(createdUser.institutionId, 'inst-uem')
-  await login(app, 'novo.docente@uem.ac.mz', 'Password#2026')
   const pendingAfterAccept = (await call(app, 'GET', '/api/invitations', { token: admin.token })).json() as Invitation[]
   assert.ok(!pendingAfterAccept.some((item) => item.id === invitation.id))
 
@@ -1462,14 +1680,23 @@ test('licenças institucionais: sem licença activa não há login, contas, conv
   assert.equal(superNoLicense.user.institutionId, null)
   assert.equal(superNoLicense.user.institution, null)
   assert.equal((await call(app, 'GET', '/api/institutions', { token: superNoLicense.token })).statusCode, 200)
-  // O superadministrador pode alterar o seu próprio e-mail de acesso e entrar com ele
+  // O superadministrador pode alterar o seu próprio e-mail de acesso; a sessão é revogada
+  // e o novo endereço tem de ser confirmado antes de entrar com ele
   const superNewEmail = await call(app, 'POST', '/api/auth/change-email', {
     token: superNoLicense.token,
     payload: { newEmail: 'dono@engilab.app', currentPassword: DEMO_PASSWORD },
   })
   assert.equal(superNewEmail.statusCode, 200, superNewEmail.body)
-  assert.equal((superNewEmail.json() as { user: AuthUser }).user.email, 'dono@engilab.app')
-  await login(app, 'dono@engilab.app', DEMO_PASSWORD)
+  const superEmailBody = superNewEmail.json() as ChangeEmailResponse
+  assert.equal(superEmailBody.email, 'dono@engilab.app')
+  assert.equal(superEmailBody.requiresEmailVerification, true)
+  assert.equal((await call(app, 'GET', '/api/auth/me', { token: superNoLicense.token })).statusCode, 401)
+  assert.equal(
+    (await call(app, 'POST', '/api/auth/login', { payload: { email: 'dono@engilab.app', password: DEMO_PASSWORD } })).statusCode,
+    403,
+  )
+  await verifyEmail(app, superEmailBody.devConfirmationUrl)
+  const superNewSession = await login(app, 'dono@engilab.app', DEMO_PASSWORD)
   assert.equal(
     (await call(app, 'POST', '/api/auth/login', { payload: { email: 'superadmin@engilab.app', password: DEMO_PASSWORD } })).statusCode,
     401,
@@ -1479,13 +1706,13 @@ test('licenças institucionais: sem licença activa não há login, contas, conv
   assert.equal((await call(app, 'POST', '/api/users', { token: isptAdmin.token, payload: { name: 'Docente ISPT', email: 'novo.docente@ispt.ac.mz', role: 'teacher' } })).statusCode, 201)
 
   // Data de validade inválida ou no passado é rejeitada
-  assert.equal((await call(app, 'PATCH', '/api/institutions/inst-uem', { token: superadmin.token, payload: { licenseStatus: 'active', licensedUntil: '2020-01-01' } })).statusCode, 400)
-  assert.equal((await call(app, 'PATCH', '/api/institutions/inst-uem', { token: superadmin.token, payload: { licensedUntil: '31/12/2030' } })).statusCode, 400)
+  assert.equal((await call(app, 'PATCH', '/api/institutions/inst-uem', { token: superNewSession.token, payload: { licenseStatus: 'active', licensedUntil: '2020-01-01' } })).statusCode, 400)
+  assert.equal((await call(app, 'PATCH', '/api/institutions/inst-uem', { token: superNewSession.token, payload: { licensedUntil: '31/12/2030' } })).statusCode, 400)
 
   // Conceder licença válida (até hoje) reactiva o acesso e o convite pendente pode ser aceite
   const today = new Date().toISOString().slice(0, 10)
   const granted = await call(app, 'PATCH', '/api/institutions/inst-uem', {
-    token: superadmin.token,
+    token: superNewSession.token,
     payload: { licenseStatus: 'active', licensedUntil: today },
   })
   assert.equal(granted.statusCode, 200, granted.body)
@@ -1495,15 +1722,16 @@ test('licenças institucionais: sem licença activa não há login, contas, conv
   assert.ok(grantedBody.licensedAt)
   const reactivated = await login(app, 'admin@uem.ac.mz')
   assert.equal(reactivated.user.institutionId, 'inst-uem')
-  const registerOk = await call(app, 'POST', '/api/auth/register', {
-    payload: { name: 'Aluna Bloqueada', email: 'bloqueada@uem.ac.mz', password: 'Password#2026' },
+  const registerOk = await registerAndVerify(app, {
+    name: 'Aluna Bloqueada',
+    email: 'bloqueada@uem.ac.mz',
+    password: 'Password#2026',
   })
-  assert.equal(registerOk.statusCode, 201, registerOk.body)
-  assert.equal((registerOk.json() as LoginResponse).user.role, 'student')
+  assert.equal(registerOk.user.role, 'student')
 
   // Nova instituição sem data de validade no passado e com licença activa
   const pastInstitution = await call(app, 'POST', '/api/institutions', {
-    token: superadmin.token,
+    token: superNewSession.token,
     payload: {
       name: 'Instituição Sem Licença',
       slug: 'sem-licenca',
@@ -1516,7 +1744,7 @@ test('licenças institucionais: sem licença activa não há login, contas, conv
   })
   assert.equal(pastInstitution.statusCode, 400)
   const created = await call(app, 'POST', '/api/institutions', {
-    token: superadmin.token,
+    token: superNewSession.token,
     payload: {
       name: 'Academia de Engenharia',
       slug: 'academia-eng',
@@ -1535,7 +1763,7 @@ test('licenças institucionais: sem licença activa não há login, contas, conv
   assert.equal(newAdmin.user.role, 'admin')
   // Revogar licença da nova instituição bloqueia de imediato o seu director
   const revokeNew = await call(app, 'PATCH', `/api/institutions/${newInstitution.id}`, {
-    token: superadmin.token,
+    token: superNewSession.token,
     payload: { licenseStatus: 'inactive' },
   })
   assert.equal(revokeNew.statusCode, 200)

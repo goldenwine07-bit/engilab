@@ -5,13 +5,20 @@ import type { Role } from '@engilab/shared'
 export class AppError extends Error {
   status: number
   details?: string[]
+  code?: string
 
-  constructor(status: number, message: string, details?: string[]) {
+  constructor(status: number, message: string, details?: string[], code?: string) {
     super(message)
     this.name = 'AppError'
     this.status = status
     this.details = details
+    this.code = code
   }
+}
+
+/** Erro específico para indicar que a conta existe mas o e-mail ainda não foi confirmado. */
+export function emailNotVerified(message: string): AppError {
+  return new AppError(403, message, undefined, 'EMAIL_NOT_VERIFIED')
 }
 
 export function badRequest(message: string, details?: string[]): AppError {

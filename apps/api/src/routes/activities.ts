@@ -46,35 +46,40 @@ interface ActivityAccessRow {
   maxGrade: number
 }
 
-function getActivityAccess(db: Db, activityId: string): ActivityAccessRow | undefined {
+async function getActivityAccess(db: Db, activityId: string): Promise<ActivityAccessRow | undefined> {
   return get<ActivityAccessRow>(
     db,
-    `SELECT a.id, a.institution_id AS institutionId, a.class_id AS classId, c.name AS className,
-            a.author_id AS authorId, c.teacher_id AS teacherId, a.status, a.max_grade AS maxGrade
+    `SELECT a.id, a.institution_id AS "institutionId", a.class_id AS "classId", c.name AS "className",
+            a.author_id AS "authorId", c.teacher_id AS "teacherId", a.status, a.max_grade AS "maxGrade"
      FROM activities a JOIN classes c ON c.id = a.class_id
      WHERE a.id = ?`,
     activityId,
   )
 }
 
+function canManageActivity(account: Account, access: ActivityAccessRow): boolean {
+  if (account.role === 'admin') return true
+  if (account.role === 'teacher' && (access.teacherId === account.id || access.authorId === account.id)) return true
+  return false
+}
+
 /** A administração da instituição ou o docente responsável pela turma/actividade podem geri-la. */
 function assertCanManageActivity(account: StaffAccount, access: ActivityAccessRow): void {
-  if (account.role === 'admin') return
-  if (account.role === 'teacher' && (access.teacherId === account.id || access.authorId === account.id)) return
+  if (canManageActivity(account, access)) return
   throw forbidden('Apenas o docente responsável pela turma ou a administração pode gerir esta actividade.')
 }
 
-function notifyClassStudents(
+async function notifyClassStudents(
   db: Db,
   activity: { id: string; institutionId: string; classId: string; title: string; className: string },
-): number {
-  const students = all<{ studentId: string }>(
+): Promise<number> {
+  const students = await all<{ studentId: string }>(
     db,
-    'SELECT student_id AS studentId FROM class_enrollments WHERE class_id = ?',
+    'SELECT student_id AS "studentId" FROM class_enrollments WHERE class_id = ?',
     activity.classId,
   )
   for (const student of students) {
-    createNotification(db, {
+    await createNotification(db, {
       institutionId: activity.institutionId,
       userId: student.studentId,
       title: 'Nova actividade publicada',
@@ -126,11 +131,13 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       params.push(query.labId)
     }
 
-    let activities = all<Parameters<typeof mapActivity>[0]>(
-      db,
-      `${ACTIVITY_SELECT} WHERE ${conditions.join(' AND ')}
-       ORDER BY CASE a.status WHEN 'published' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, a.due_date IS NULL, a.due_date ASC, a.created_at DESC`,
-      ...params,
+    let activities = (
+      await all<Parameters<typeof mapActivity>[0]>(
+        db,
+        `${ACTIVITY_SELECT} WHERE ${conditions.join(' AND ')}
+         ORDER BY CASE a.status WHEN 'published' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, a.due_date IS NULL, a.due_date ASC, a.created_at DESC`,
+        ...params,
+      )
     ).map(mapActivity)
 
     const term = normalizeText(query.q ?? '')
@@ -140,7 +147,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       )
     }
     if (account.role === 'student') {
-      attachStudentSubmissions(db, activities, account.id)
+      await attachStudentSubmissions(db, activities, account.id)
     }
     return activities
   })
@@ -148,28 +155,36 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/activities/:id', { preHandler: [app.authenticate] }, async (request): Promise<ActivityDetail> => {
     const account = requireInstitution(request)
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const activity = getActivityById(db, id)
+    const activity = await getActivityById(db, id)
     if (!activity || activity.institutionId !== account.institutionId) {
       throw notFound('Actividade não encontrada.')
     }
-    const access = getActivityAccess(db, id)
+    const access = await getActivityAccess(db, id)
     if (!access) throw notFound('Actividade não encontrada.')
 
     if (account.role === 'student') {
       if (access.status === 'draft') throw notFound('Actividade não encontrada.')
-      const enrolled = get<{ studentId: string }>(
+      const enrolled = await get<{ studentId: string }>(
         db,
-        'SELECT student_id AS studentId FROM class_enrollments WHERE class_id = ? AND student_id = ?',
+        'SELECT student_id AS "studentId" FROM class_enrollments WHERE class_id = ? AND student_id = ?',
         access.classId,
         account.id,
       )
       if (!enrolled) throw forbidden('Não está inscrito na turma desta actividade.')
-      activity.mySubmission = getSubmissionByActivityStudent(db, id, account.id)
+      activity.mySubmission = await getSubmissionByActivityStudent(db, id, account.id)
       return { ...activity, submissions: undefined }
     }
 
+    if (canManageActivity(account, access)) {
+      return { ...activity, submissions: await getSubmissionsForActivity(db, id) }
+    }
+    // Docentes da mesma instituição podem consultar (em modo leitura) actividades
+    // publicadas de turmas de colegas, sem acesso a rascunhos nem a submissões.
+    if (account.role === 'teacher' && access.status !== 'draft') {
+      return { ...activity, submissions: undefined }
+    }
     assertCanManageActivity(account, access)
-    return { ...activity, submissions: getSubmissionsForActivity(db, id) }
+    return { ...activity, submissions: undefined }
   })
 
   app.post('/api/activities', { preHandler: [app.authenticate] }, async (request, reply): Promise<ActivityDetail> => {
@@ -190,7 +205,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       request.body,
     )
 
-    const cls = getClassAccess(db, body.classId)
+    const cls = await getClassAccess(db, body.classId)
     if (!cls || cls.institutionId !== account.institutionId) {
       throw badRequest('A turma seleccionada não existe nesta instituição.')
     }
@@ -203,7 +218,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
     const id = newId()
     const now = nowIso()
     const dueDate = body.dueDate ? new Date(body.dueDate).toISOString() : null
-    run(
+    await run(
       db,
       `INSERT INTO activities (id, institution_id, class_id, author_id, title, description, lab_id, max_grade, due_date, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -220,7 +235,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       now,
       now,
     )
-    logAudit(db, {
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'activity.create',
@@ -229,7 +244,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       details: { classId: cls.id, status: body.status },
     })
     if (body.status === 'published') {
-      notifyClassStudents(db, {
+      await notifyClassStudents(db, {
         id,
         institutionId: account.institutionId,
         classId: cls.id,
@@ -237,7 +252,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
         className: cls.name,
       })
     }
-    const created = getActivityById(db, id)
+    const created = await getActivityById(db, id)
     if (!created) throw notFound()
     reply.code(201)
     return { ...created, submissions: [] }
@@ -249,7 +264,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       throw forbidden('Apenas docentes ou administradores podem alterar actividades.')
     }
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const access = getActivityAccess(db, id)
+    const access = await getActivityAccess(db, id)
     if (!access || access.institutionId !== account.institutionId) {
       throw notFound('Actividade não encontrada.')
     }
@@ -267,7 +282,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       request.body,
     )
 
-    const current = getActivityById(db, id)
+    const current = await getActivityById(db, id)
     if (!current) throw notFound('Actividade não encontrada.')
     const nextLabId = body.labId === undefined ? current.labId : body.labId ? body.labId : null
     if (nextLabId && !getLab(nextLabId)) throw badRequest('Laboratório associado inválido.')
@@ -275,7 +290,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       body.dueDate === undefined ? current.dueDate : body.dueDate ? new Date(body.dueDate).toISOString() : null
     const nextStatus = body.status ?? current.status
 
-    run(
+    await run(
       db,
       `UPDATE activities SET title = ?, description = ?, lab_id = ?, max_grade = ?, due_date = ?, status = ?, updated_at = ?
        WHERE id = ?`,
@@ -288,7 +303,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       nowIso(),
       id,
     )
-    logAudit(db, {
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'activity.update',
@@ -296,7 +311,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       entityId: id,
     })
     if (current.status !== 'published' && nextStatus === 'published') {
-      notifyClassStudents(db, {
+      await notifyClassStudents(db, {
         id,
         institutionId: account.institutionId,
         classId: access.classId,
@@ -304,9 +319,9 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
         className: access.className,
       })
     }
-    const updated = getActivityById(db, id)
+    const updated = await getActivityById(db, id)
     if (!updated) throw notFound()
-    return { ...updated, submissions: getSubmissionsForActivity(db, id) }
+    return { ...updated, submissions: await getSubmissionsForActivity(db, id) }
   })
 
   app.delete('/api/activities/:id', { preHandler: [app.authenticate] }, async (request) => {
@@ -315,13 +330,13 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       throw forbidden('Apenas docentes ou administradores podem eliminar actividades.')
     }
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const access = getActivityAccess(db, id)
+    const access = await getActivityAccess(db, id)
     if (!access || access.institutionId !== account.institutionId) {
       throw notFound('Actividade não encontrada.')
     }
     assertCanManageActivity(account, access)
-    run(db, 'DELETE FROM activities WHERE id = ?', id)
-    logAudit(db, {
+    await run(db, 'DELETE FROM activities WHERE id = ?', id)
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'activity.delete',
@@ -338,18 +353,18 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       throw forbidden('Apenas estudantes podem submeter actividades.')
     }
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const activity = getActivityById(db, id)
+    const activity = await getActivityById(db, id)
     if (!activity || activity.institutionId !== account.institutionId) {
       throw notFound('Actividade não encontrada.')
     }
     if (activity.status !== 'published') {
       throw badRequest('Esta actividade não está aberta a submissões.')
     }
-    const access = getActivityAccess(db, id)
+    const access = await getActivityAccess(db, id)
     if (!access) throw notFound('Actividade não encontrada.')
-    const enrolled = get<{ studentId: string }>(
+    const enrolled = await get<{ studentId: string }>(
       db,
-      'SELECT student_id AS studentId FROM class_enrollments WHERE class_id = ? AND student_id = ?',
+      'SELECT student_id AS "studentId" FROM class_enrollments WHERE class_id = ? AND student_id = ?',
       access.classId,
       account.id,
     )
@@ -367,9 +382,9 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       throw badRequest('Descreva o trabalho realizado ou associe um projecto à submissão.')
     }
     if (projectId) {
-      const project = get<{ id: string; ownerId: string; institutionId: string }>(
+      const project = await get<{ id: string; ownerId: string; institutionId: string }>(
         db,
-        'SELECT id, owner_id AS ownerId, institution_id AS institutionId FROM projects WHERE id = ?',
+        'SELECT id, owner_id AS "ownerId", institution_id AS "institutionId" FROM projects WHERE id = ?',
         projectId,
       )
       if (!project || project.institutionId !== account.institutionId) {
@@ -380,7 +395,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       }
     }
 
-    const existing = get<{ id: string; status: string }>(
+    const existing = await get<{ id: string; status: string }>(
       db,
       'SELECT id, status FROM submissions WHERE activity_id = ? AND student_id = ?',
       id,
@@ -393,7 +408,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
     let submissionId: string
     if (existing) {
       submissionId = existing.id
-      run(
+      await run(
         db,
         `UPDATE submissions SET content = ?, project_id = ?, status = 'submitted', grade = NULL, feedback = NULL,
                 submitted_at = ?, graded_at = NULL, graded_by = NULL
@@ -405,7 +420,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       )
     } else {
       submissionId = newId()
-      run(
+      await run(
         db,
         `INSERT INTO submissions (id, institution_id, activity_id, student_id, content, project_id, status, submitted_at)
          VALUES (?, ?, ?, ?, ?, ?, 'submitted', ?)`,
@@ -419,8 +434,8 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       )
     }
 
-    const student = get<{ name: string }>(db, 'SELECT name FROM users WHERE id = ?', account.id)
-    createNotification(db, {
+    const student = await get<{ name: string }>(db, 'SELECT name FROM users WHERE id = ?', account.id)
+    await createNotification(db, {
       institutionId: account.institutionId,
       userId: activity.authorId,
       title: existing ? 'Submissão actualizada' : 'Nova submissão',
@@ -428,7 +443,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       type: 'submission',
       link: `/actividades/${activity.id}`,
     })
-    logAudit(db, {
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: existing ? 'submission.resubmit' : 'submission.create',
@@ -436,7 +451,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       entityId: submissionId,
       details: { activityId: id },
     })
-    const created = getSubmissionById(db, submissionId)
+    const created = await getSubmissionById(db, submissionId)
     if (!created) throw notFound()
     reply.code(existing ? 200 : 201)
     return created
@@ -448,7 +463,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       throw forbidden('Apenas docentes ou administradores podem consultar submissões.')
     }
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const access = getActivityAccess(db, id)
+    const access = await getActivityAccess(db, id)
     if (!access || access.institutionId !== account.institutionId) {
       throw notFound('Actividade não encontrada.')
     }
@@ -462,7 +477,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       throw forbidden('Apenas docentes ou administradores podem avaliar submissões.')
     }
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const row = get<{
+    const row = await get<{
       id: string
       institutionId: string
       activityId: string
@@ -470,17 +485,17 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       status: string
     }>(
       db,
-      `SELECT id, institution_id AS institutionId, activity_id AS activityId, student_id AS studentId, status
+      `SELECT id, institution_id AS "institutionId", activity_id AS "activityId", student_id AS "studentId", status
        FROM submissions WHERE id = ?`,
       id,
     )
     if (!row || row.institutionId !== account.institutionId) {
       throw notFound('Submissão não encontrada.')
     }
-    const access = getActivityAccess(db, row.activityId)
+    const access = await getActivityAccess(db, row.activityId)
     if (!access) throw notFound('Actividade não encontrada.')
     assertCanManageActivity(account, access)
-    const activity = getActivityById(db, row.activityId)
+    const activity = await getActivityById(db, row.activityId)
     if (!activity) throw notFound('Actividade não encontrada.')
 
     const body = parse(
@@ -497,7 +512,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
     const grade = body.status === 'graded' ? (body.grade ?? null) : null
     const feedback = body.feedback === undefined ? null : body.feedback || null
     const now = nowIso()
-    run(
+    await run(
       db,
       `UPDATE submissions SET status = ?, grade = ?, feedback = ?, graded_at = ?, graded_by = ? WHERE id = ?`,
       body.status,
@@ -509,7 +524,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
     )
 
     if (body.status === 'graded') {
-      createNotification(db, {
+      await createNotification(db, {
         institutionId: account.institutionId,
         userId: row.studentId,
         title: 'Actividade avaliada',
@@ -518,7 +533,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
         link: `/actividades/${activity.id}`,
       })
     } else {
-      createNotification(db, {
+      await createNotification(db, {
         institutionId: account.institutionId,
         userId: row.studentId,
         title: 'Submissão devolvida para revisão',
@@ -527,7 +542,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
         link: `/actividades/${activity.id}`,
       })
     }
-    logAudit(db, {
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: body.status === 'graded' ? 'submission.grade' : 'submission.return',
@@ -535,7 +550,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db): void {
       entityId: id,
       details: { grade, activityId: row.activityId },
     })
-    const updated = getSubmissionById(db, id)
+    const updated = await getSubmissionById(db, id)
     if (!updated) throw notFound()
     return updated
   })

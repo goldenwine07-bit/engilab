@@ -19,9 +19,9 @@ interface ProjectRow {
 }
 
 const PROJECT_SELECT = `
-  SELECT p.id, p.institution_id AS institutionId, p.owner_id AS ownerId, u.name AS ownerName,
-         p.title, p.description, p.is_shared AS isShared, p.created_at AS createdAt, p.updated_at AS updatedAt,
-         (SELECT COUNT(*) FROM experiments e WHERE e.project_id = p.id) AS experimentCount
+  SELECT p.id, p.institution_id AS "institutionId", p.owner_id AS "ownerId", u.name AS "ownerName",
+         p.title, p.description, p.is_shared AS "isShared", p.created_at AS "createdAt", p.updated_at AS "updatedAt",
+         (SELECT COUNT(*) FROM experiments e WHERE e.project_id = p.id) AS "experimentCount"
   FROM projects p
   JOIN users u ON u.id = p.owner_id
 `
@@ -51,10 +51,10 @@ interface ExperimentRow {
 }
 
 const EXPERIMENT_SELECT = `
-  SELECT e.id, e.institution_id AS institutionId, e.user_id AS userId, u.name AS userName,
-         e.project_id AS projectId, p.title AS projectTitle, e.lab_id AS labId, e.title,
-         e.parameters_json AS parametersJson, e.results_json AS resultsJson, e.summary_json AS summaryJson,
-         e.notes, e.created_at AS createdAt
+  SELECT e.id, e.institution_id AS "institutionId", e.user_id AS "userId", u.name AS "userName",
+         e.project_id AS "projectId", p.title AS "projectTitle", e.lab_id AS "labId", e.title,
+         e.parameters_json AS "parametersJson", e.results_json AS "resultsJson", e.summary_json AS "summaryJson",
+         e.notes, e.created_at AS "createdAt"
   FROM experiments e
   JOIN users u ON u.id = e.user_id
   LEFT JOIN projects p ON p.id = e.project_id
@@ -78,13 +78,17 @@ function mapExperiment(row: ExperimentRow): ExperimentRecord {
   }
 }
 
-function getProjectRow(db: Db, projectId: string): ProjectRow | undefined {
+async function getProjectRow(db: Db, projectId: string): Promise<ProjectRow | undefined> {
   return get<ProjectRow>(db, `${PROJECT_SELECT} WHERE p.id = ?`, projectId)
 }
 
 /** Devolve a linha do projecto se for visível para a conta; caso contrário lança 403/404. */
-function assertProjectVisible(db: Db, account: Account & { institutionId: string }, projectId: string): ProjectRow {
-  const row = getProjectRow(db, projectId)
+async function assertProjectVisible(
+  db: Db,
+  account: Account & { institutionId: string },
+  projectId: string,
+): Promise<ProjectRow> {
+  const row = await getProjectRow(db, projectId)
   if (!row || row.institutionId !== account.institutionId) throw notFound('Projecto não encontrado.')
   if (account.role === 'admin') return row
   if (row.ownerId === account.id) return row
@@ -126,36 +130,41 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/projects', { preHandler: [app.authenticate] }, async (request): Promise<ProjectSummary[]> => {
     const account = requireInstitution(request)
     if (account.role === 'admin') {
-      return all<ProjectRow>(
+      const rows = await all<ProjectRow>(
         db,
         `${PROJECT_SELECT} WHERE p.institution_id = ? ORDER BY p.updated_at DESC`,
         account.institutionId,
-      ).map(mapProject)
+      )
+      return rows.map(mapProject)
     }
     if (account.role === 'teacher') {
-      return all<ProjectRow>(
+      const rows = await all<ProjectRow>(
         db,
         `${PROJECT_SELECT} WHERE p.institution_id = ? AND (p.owner_id = ? OR p.is_shared = 1) ORDER BY p.updated_at DESC`,
         account.institutionId,
         account.id,
-      ).map(mapProject)
+      )
+      return rows.map(mapProject)
     }
-    return all<ProjectRow>(
+    const rows = await all<ProjectRow>(
       db,
       `${PROJECT_SELECT} WHERE p.institution_id = ? AND p.owner_id = ? ORDER BY p.updated_at DESC`,
       account.institutionId,
       account.id,
-    ).map(mapProject)
+    )
+    return rows.map(mapProject)
   })
 
   app.get('/api/projects/:id', { preHandler: [app.authenticate] }, async (request): Promise<ProjectDetail> => {
     const account = requireInstitution(request)
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const row = assertProjectVisible(db, account, id)
-    const experiments = all<ExperimentRow>(
-      db,
-      `${EXPERIMENT_SELECT} WHERE e.project_id = ? ORDER BY e.created_at DESC`,
-      id,
+    const row = await assertProjectVisible(db, account, id)
+    const experiments = (
+      await all<ExperimentRow>(
+        db,
+        `${EXPERIMENT_SELECT} WHERE e.project_id = ? ORDER BY e.created_at DESC`,
+        id,
+      )
     ).map(mapExperiment)
     return { ...mapProject(row), experiments }
   })
@@ -165,7 +174,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
     const body = parse(projectBodySchema, request.body)
     const id = newId()
     const now = nowIso()
-    run(
+    await run(
       db,
       `INSERT INTO projects (id, institution_id, owner_id, title, description, is_shared, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -178,14 +187,14 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       now,
       now,
     )
-    logAudit(db, {
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'project.create',
       entity: 'project',
       entityId: id,
     })
-    const row = getProjectRow(db, id)
+    const row = await getProjectRow(db, id)
     if (!row) throw notFound()
     reply.code(201)
     return mapProject(row)
@@ -202,10 +211,10 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       }),
       request.body,
     )
-    const row = getProjectRow(db, id)
+    const row = await getProjectRow(db, id)
     if (!row || row.institutionId !== account.institutionId) throw notFound('Projecto não encontrado.')
     assertProjectOwner(row, account)
-    run(
+    await run(
       db,
       'UPDATE projects SET title = ?, description = ?, is_shared = ?, updated_at = ? WHERE id = ?',
       body.title ?? row.title,
@@ -214,14 +223,14 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       nowIso(),
       id,
     )
-    logAudit(db, {
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'project.update',
       entity: 'project',
       entityId: id,
     })
-    const updated = getProjectRow(db, id)
+    const updated = await getProjectRow(db, id)
     if (!updated) throw notFound()
     return mapProject(updated)
   })
@@ -229,11 +238,11 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
   app.delete('/api/projects/:id', { preHandler: [app.authenticate] }, async (request) => {
     const account = requireInstitution(request)
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const row = getProjectRow(db, id)
+    const row = await getProjectRow(db, id)
     if (!row || row.institutionId !== account.institutionId) throw notFound('Projecto não encontrado.')
     assertProjectOwner(row, account)
-    run(db, 'DELETE FROM projects WHERE id = ?', id)
-    logAudit(db, {
+    await run(db, 'DELETE FROM projects WHERE id = ?', id)
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'project.delete',
@@ -258,7 +267,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
     const params: (string | number)[] = [account.institutionId]
 
     if (query.projectId) {
-      assertProjectVisible(db, account, query.projectId)
+      await assertProjectVisible(db, account, query.projectId)
       conditions.push('e.project_id = ?')
       params.push(query.projectId)
     }
@@ -274,7 +283,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       params.push(query.labId)
     }
     const limit = query.limit ?? 100
-    const rows = all<ExperimentRow>(
+    const rows = await all<ExperimentRow>(
       db,
       `${EXPERIMENT_SELECT} WHERE ${conditions.join(' AND ')} ORDER BY e.created_at DESC LIMIT ${limit}`,
       ...params,
@@ -290,7 +299,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
 
     let projectId: string | null = null
     if (body.projectId) {
-      const project = getProjectRow(db, body.projectId)
+      const project = await getProjectRow(db, body.projectId)
       if (!project || project.institutionId !== account.institutionId) {
         throw notFound('Projecto não encontrado.')
       }
@@ -302,7 +311,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
 
     const id = newId()
     const now = nowIso()
-    run(
+    await run(
       db,
       `INSERT INTO experiments (id, institution_id, user_id, project_id, lab_id, title, parameters_json, results_json, summary_json, notes, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -319,9 +328,9 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       now,
     )
     if (projectId) {
-      run(db, 'UPDATE projects SET updated_at = ? WHERE id = ?', now, projectId)
+      await run(db, 'UPDATE projects SET updated_at = ? WHERE id = ?', now, projectId)
     }
-    logAudit(db, {
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'experiment.create',
@@ -329,7 +338,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       entityId: id,
       details: { labId: lab.id, projectId },
     })
-    const row = get<ExperimentRow>(db, `${EXPERIMENT_SELECT} WHERE e.id = ?`, id)
+    const row = await get<ExperimentRow>(db, `${EXPERIMENT_SELECT} WHERE e.id = ?`, id)
     if (!row) throw notFound()
     reply.code(201)
     return mapExperiment(row)
@@ -338,18 +347,18 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
   app.delete('/api/experiments/:id', { preHandler: [app.authenticate] }, async (request) => {
     const account = requireInstitution(request)
     const { id } = parse(z.object({ id: z.string().min(1) }), request.params)
-    const row = get<{ id: string; institutionId: string; userId: string; projectId: string | null }>(
+    const row = await get<{ id: string; institutionId: string; userId: string; projectId: string | null }>(
       db,
-      'SELECT id, institution_id AS institutionId, user_id AS userId, project_id AS projectId FROM experiments WHERE id = ?',
+      'SELECT id, institution_id AS "institutionId", user_id AS "userId", project_id AS "projectId" FROM experiments WHERE id = ?',
       id,
     )
     if (!row || row.institutionId !== account.institutionId) throw notFound('Experiência não encontrada.')
     if (row.userId !== account.id) throw forbidden('Apenas o autor pode eliminar esta experiência.')
-    run(db, 'DELETE FROM experiments WHERE id = ?', id)
+    await run(db, 'DELETE FROM experiments WHERE id = ?', id)
     if (row.projectId) {
-      run(db, 'UPDATE projects SET updated_at = ? WHERE id = ?', nowIso(), row.projectId)
+      await run(db, 'UPDATE projects SET updated_at = ? WHERE id = ?', nowIso(), row.projectId)
     }
-    logAudit(db, {
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'experiment.delete',

@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { ArrowRight, KeyRound, Lock, Mail } from 'lucide-react'
+import { ArrowRight, KeyRound, Lock, Mail, MailCheck } from 'lucide-react'
+import type { ResendConfirmationResponse } from '@engilab/shared'
 import { AuthShell } from '../../components/layout/AuthShell'
 import { Alert, Button, Field, Input } from '../../components/ui'
 import { useAuth } from '../../contexts/AuthContext'
-import { errorMessage } from '../../lib/api'
+import { ApiError, api, errorMessage } from '../../lib/api'
+import { localPathFromUrl } from '../../lib/urls'
 
 const DEMO_PASSWORD = 'EngiLab#2026'
 
@@ -17,17 +19,33 @@ const DEMO_ACCOUNTS = [
   { label: 'Director institucional', email: 'admin@uem.ac.mz', role: 'Director institucional · UEM' },
 ]
 
+interface LoginLocationState {
+  from?: { pathname?: string; search?: string }
+  notice?: string
+  devConfirmationUrl?: string
+  email?: string
+}
+
 export function Login() {
   const { user, login } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const [email, setEmail] = useState('estudante@uem.ac.mz')
+  const locationState = location.state as LoginLocationState | null
+  const [email, setEmail] = useState(locationState?.email ?? 'estudante@uem.ac.mz')
   const [password, setPassword] = useState(DEMO_PASSWORD)
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice] = useState<string | null>(locationState?.notice ?? null)
+  const [noticeDevPath] = useState<string | null>(localPathFromUrl(locationState?.devConfirmationUrl))
 
-  const from = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from
+  const [emailNotVerified, setEmailNotVerified] = useState(false)
+  const [resending, setResending] = useState(false)
+  const [resendError, setResendError] = useState<string | null>(null)
+  const [resendMessage, setResendMessage] = useState<string | null>(null)
+  const [resendDevPath, setResendDevPath] = useState<string | null>(null)
+
+  const from = locationState?.from
   const destination = from ? `${from.pathname ?? '/'}${from.search ?? ''}` : '/'
 
   useEffect(() => {
@@ -37,6 +55,10 @@ export function Login() {
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setError(null)
+    setEmailNotVerified(false)
+    setResendError(null)
+    setResendMessage(null)
+    setResendDevPath(null)
     if (!email.trim() || !password) {
       setError('Informe o e-mail e a palavra-passe.')
       return
@@ -46,9 +68,35 @@ export function Login() {
       await login(email.trim(), password)
       navigate(destination, { replace: true })
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
+        setEmailNotVerified(true)
+      }
       setError(errorMessage(err, 'Não foi possível iniciar sessão.'))
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const handleResend = async () => {
+    setResendError(null)
+    setResendMessage(null)
+    setResendDevPath(null)
+    if (!email.trim()) {
+      setResendError('Informe o seu endereço de e-mail.')
+      return
+    }
+    setResending(true)
+    try {
+      const result = await api<ResendConfirmationResponse>('/api/auth/resend-confirmation', {
+        method: 'POST',
+        body: { email: email.trim() },
+      })
+      setResendMessage(result.message)
+      setResendDevPath(localPathFromUrl(result.devConfirmationUrl))
+    } catch (err) {
+      setResendError(errorMessage(err, 'Não foi possível reenviar a confirmação.'))
+    } finally {
+      setResending(false)
     }
   }
 
@@ -56,6 +104,10 @@ export function Login() {
     setEmail(demoEmail)
     setPassword(DEMO_PASSWORD)
     setError(null)
+    setEmailNotVerified(false)
+    setResendError(null)
+    setResendMessage(null)
+    setResendDevPath(null)
   }
 
   return (
@@ -71,8 +123,67 @@ export function Login() {
         </>
       }
     >
+      {notice && (
+        <div className="mb-4 space-y-3">
+          <Alert tone="success" title="Confirme o novo e-mail">
+            {notice}
+          </Alert>
+          {noticeDevPath && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+              <p className="text-xs font-bold uppercase tracking-wide text-amber-700">Ambiente de desenvolvimento</p>
+              <p className="mt-1.5 text-sm leading-relaxed text-amber-900">
+                Não há e-mail real configurado; utilize a ligação abaixo para confirmar o novo endereço:
+              </p>
+              <Button
+                className="mt-3"
+                variant="dark"
+                size="sm"
+                icon={<MailCheck size={15} />}
+                onClick={() => navigate(noticeDevPath)}
+              >
+                Confirmar novo e-mail
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         {error && <Alert tone="error">{error}</Alert>}
+
+        {emailNotVerified && (
+          <div className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+            <p className="text-xs leading-relaxed text-amber-900">
+              A sua conta existe mas ainda não confirmou o e-mail. Pode pedir uma nova ligação de confirmação.
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={resending}
+              icon={<MailCheck size={15} />}
+              onClick={() => void handleResend()}
+            >
+              Reenviar e-mail de confirmação
+            </Button>
+            {resendError && <Alert tone="error">{resendError}</Alert>}
+            {resendMessage && <Alert tone="info">{resendMessage}</Alert>}
+            {resendDevPath && (
+              <div className="rounded-xl border border-amber-300 bg-white/70 p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Ambiente de desenvolvimento</p>
+                <Button
+                  className="mt-2"
+                  variant="dark"
+                  size="sm"
+                  icon={<MailCheck size={15} />}
+                  onClick={() => navigate(resendDevPath)}
+                >
+                  Confirmar e-mail agora
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
 
         <Field label="Endereço de e-mail" htmlFor="login-email" required>
           <div className="relative">

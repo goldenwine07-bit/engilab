@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { AuthUser, LoginResponse } from '@engilab/shared'
+import type { AuthUser, LoginResponse, LogoutAllResponse, RegisterResponse } from '@engilab/shared'
 import { api, getToken, setToken } from '../lib/api'
 
 export interface RegisterInput {
@@ -20,8 +20,11 @@ interface AuthContextValue {
   user: AuthUser | null
   loading: boolean
   login: (email: string, password: string) => Promise<AuthUser>
-  register: (input: RegisterInput) => Promise<AuthUser>
+  /** Cria a conta (sem sessão). O acesso só é activado após confirmação do e-mail. */
+  register: (input: RegisterInput) => Promise<RegisterResponse>
   logout: () => void
+  /** Termina todas as outras sessões e mantém a sessão actual com um token novo. */
+  logoutAll: () => Promise<string>
   updateUser: (user: AuthUser) => void
   refreshUser: () => Promise<void>
 }
@@ -71,19 +74,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return result.user
   }, [])
 
-  const register = useCallback(async (input: RegisterInput): Promise<AuthUser> => {
-    const result = await api<LoginResponse>('/api/auth/register', {
+  const register = useCallback(async (input: RegisterInput): Promise<RegisterResponse> => {
+    return api<RegisterResponse>('/api/auth/register', {
       method: 'POST',
       body: input,
     })
-    setToken(result.token)
-    setUser(result.user)
-    return result.user
   }, [])
 
   const logout = useCallback(() => {
     setToken(null)
     setUser(null)
+  }, [])
+
+  const logoutAll = useCallback(async (): Promise<string> => {
+    const result = await api<LogoutAllResponse>('/api/auth/logout-all', { method: 'POST' })
+    setToken(result.token)
+    return result.message
   }, [])
 
   const updateUser = useCallback((next: AuthUser) => {
@@ -100,8 +106,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, login, register, logout, updateUser, refreshUser }),
-    [user, loading, login, register, logout, updateUser, refreshUser],
+    () => ({ user, loading, login, register, logout, logoutAll, updateUser, refreshUser }),
+    [user, loading, login, register, logout, logoutAll, updateUser, refreshUser],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

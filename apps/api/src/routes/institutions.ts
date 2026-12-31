@@ -25,12 +25,12 @@ interface InstitutionRow {
 
 const INSTITUTION_SELECT = `
   SELECT i.id, i.name, i.slug, i.plan, i.status,
-         i.license_status AS licenseStatus, i.licensed_until AS licensedUntil, i.licensed_at AS licensedAt,
-         i.created_at AS createdAt,
-    (SELECT COUNT(*) FROM users u WHERE u.institution_id = i.id) AS userCount,
-    (SELECT COUNT(*) FROM classes c WHERE c.institution_id = i.id) AS classCount,
-    (SELECT COUNT(*) FROM projects p WHERE p.institution_id = i.id) AS projectCount,
-    (SELECT COUNT(*) FROM experiments e WHERE e.institution_id = i.id) AS experimentCount
+         i.license_status AS "licenseStatus", i.licensed_until AS "licensedUntil", i.licensed_at AS "licensedAt",
+         i.created_at AS "createdAt",
+    (SELECT COUNT(*) FROM users u WHERE u.institution_id = i.id) AS "userCount",
+    (SELECT COUNT(*) FROM classes c WHERE c.institution_id = i.id) AS "classCount",
+    (SELECT COUNT(*) FROM projects p WHERE p.institution_id = i.id) AS "projectCount",
+    (SELECT COUNT(*) FROM experiments e WHERE e.institution_id = i.id) AS "experimentCount"
   FROM institutions i
 `
 
@@ -55,15 +55,15 @@ function mapInstitution(row: InstitutionRow): InstitutionInfo {
   }
 }
 
-function getInstitution(db: Db, id: string): InstitutionInfo {
-  const row = get<InstitutionRow>(db, `${INSTITUTION_SELECT} WHERE i.id = ?`, id)
+async function getInstitution(db: Db, id: string): Promise<InstitutionInfo> {
+  const row = await get<InstitutionRow>(db, `${INSTITUTION_SELECT} WHERE i.id = ?`, id)
   if (!row) throw notFound('Instituição não encontrada.')
   return mapInstitution(row)
 }
 
 export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/public/institutions', async (): Promise<PublicInstitution[]> => {
-    const rows = all<{
+    const rows = await all<{
       id: string
       name: string
       slug: string
@@ -73,7 +73,8 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
       licensedUntil: string | null
     }>(
       db,
-      'SELECT id, name, slug, plan, status, license_status AS licenseStatus, licensed_until AS licensedUntil FROM institutions ORDER BY name',
+      `SELECT id, name, slug, plan, status, license_status AS "licenseStatus", licensed_until AS "licensedUntil"
+       FROM institutions ORDER BY LOWER(name)`,
     )
     return rows
       .filter((row) => row.status === 'active' && computeLicenseActive(row.licenseStatus, row.licensedUntil))
@@ -89,8 +90,8 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
     const account = getAccount(request)
     if (account.role !== 'admin' || !account.institutionId) throw forbidden()
     const body = parse(z.object({ name: nameSchema }), request.body)
-    run(db, 'UPDATE institutions SET name = ? WHERE id = ?', body.name, account.institutionId)
-    logAudit(db, {
+    await run(db, 'UPDATE institutions SET name = ? WHERE id = ?', body.name, account.institutionId)
+    await logAudit(db, {
       institutionId: account.institutionId,
       actorId: account.id,
       action: 'institution.update',
@@ -105,7 +106,7 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
     '/api/institutions',
     { preHandler: [app.authenticate, superadminOnly] },
     async (): Promise<InstitutionInfo[]> => {
-      const rows = all<InstitutionRow>(db, `${INSTITUTION_SELECT} ORDER BY i.created_at DESC`)
+      const rows = await all<InstitutionRow>(db, `${INSTITUTION_SELECT} ORDER BY i.created_at DESC`)
       return rows.map(mapInstitution)
     },
   )
@@ -139,17 +140,17 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
         throw badRequest('A data de validade da licença tem de ser hoje ou uma data futura.')
       }
 
-      const slugExists = get<{ id: string }>(db, 'SELECT id FROM institutions WHERE slug = ?', body.slug)
+      const slugExists = await get<{ id: string }>(db, 'SELECT id FROM institutions WHERE slug = ?', body.slug)
       if (slugExists) throw conflict('Já existe uma instituição com esse identificador.')
-      const emailExists = get<{ id: string }>(db, 'SELECT id FROM users WHERE email = ?', body.adminEmail)
+      const emailExists = await get<{ id: string }>(db, 'SELECT id FROM users WHERE email = ?', body.adminEmail)
       if (emailExists) throw conflict('Já existe um utilizador com esse e-mail.')
 
       const institutionId = newId()
       const adminId = newId()
       const now = nowIso()
-      transaction(db, () => {
+      await transaction(db, async () => {
         // A criação pelo superadministrador concede automaticamente a licença institucional.
-        run(
+        await run(
           db,
           `INSERT INTO institutions (id, name, slug, plan, status, license_status, licensed_until, licensed_at, created_at)
            VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
@@ -162,18 +163,19 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
           now,
           now,
         )
-        run(
+        await run(
           db,
-          `INSERT INTO users (id, institution_id, role, name, email, password_hash, status, created_at)
-           VALUES (?, ?, 'admin', ?, ?, ?, 'active', ?)`,
+          `INSERT INTO users (id, institution_id, role, name, email, password_hash, status, created_at, email_verified_at)
+           VALUES (?, ?, 'admin', ?, ?, ?, 'active', ?, ?)`,
           adminId,
           institutionId,
           body.adminName,
           body.adminEmail,
           hashPassword(body.adminPassword),
           now,
+          now,
         )
-        createNotification(db, {
+        await createNotification(db, {
           institutionId,
           userId: adminId,
           title: 'Instituição criada no EngiLab',
@@ -181,7 +183,7 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
           type: 'info',
           link: '/administracao',
         })
-        logAudit(db, {
+        await logAudit(db, {
           institutionId,
           actorId: actor.id,
           action: 'institution.create',
@@ -211,7 +213,7 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
         }),
         request.body,
       )
-      const current = getInstitution(db, id)
+      const current = await getInstitution(db, id)
       const name = body.name ?? current.name
       const plan = body.plan ?? current.plan
       const status = body.status ?? current.status
@@ -236,7 +238,7 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
       ) {
         licensedAt = nowIso()
       }
-      run(
+      await run(
         db,
         `UPDATE institutions
          SET name = ?, plan = ?, status = ?, license_status = ?, licensed_until = ?, licensed_at = ?
@@ -249,7 +251,7 @@ export function registerInstitutionRoutes(app: FastifyInstance, db: Db): void {
         licensedAt,
         id,
       )
-      logAudit(db, {
+      await logAudit(db, {
         institutionId: id,
         actorId: actor.id,
         action: body.licenseStatus !== undefined || body.licensedUntil !== undefined ? 'institution.license' : 'institution.update',

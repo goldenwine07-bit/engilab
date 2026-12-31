@@ -52,11 +52,11 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
 
     const labs = searchLabs(q).slice(0, 6)
 
-    const materialRows = all<MaterialRow>(
+    const materialRows = await all<MaterialRow>(
       db,
-      `SELECT m.id, m.institution_id AS institutionId, m.author_id AS authorId, u.name AS authorName,
-              m.title, m.description, m.type, m.area, m.lab_id AS labId, m.url, m.content,
-              m.created_at AS createdAt, m.updated_at AS updatedAt
+      `SELECT m.id, m.institution_id AS "institutionId", m.author_id AS "authorId", u.name AS "authorName",
+              m.title, m.description, m.type, m.area, m.lab_id AS "labId", m.url, m.content,
+              m.created_at AS "createdAt", m.updated_at AS "updatedAt"
        FROM materials m JOIN users u ON u.id = m.author_id
        WHERE m.institution_id = ?
        ORDER BY m.created_at DESC`,
@@ -80,10 +80,12 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
       activityConditions.push('(c.teacher_id = ? OR a.author_id = ?)')
       activityParams.push(account.id, account.id)
     }
-    const activities = all<ActivityRow>(
-      db,
-      `${ACTIVITY_SELECT} WHERE ${activityConditions.join(' AND ')} ORDER BY a.created_at DESC LIMIT 60`,
-      ...activityParams,
+    const activities = (
+      await all<ActivityRow>(
+        db,
+        `${ACTIVITY_SELECT} WHERE ${activityConditions.join(' AND ')} ORDER BY a.created_at DESC LIMIT 60`,
+        ...activityParams,
+      )
     )
       .map(mapActivity)
       .filter((activity) =>
@@ -100,15 +102,17 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
       projectConditions.push('(p.owner_id = ? OR p.is_shared = 1)')
       projectParams.push(account.id)
     }
-    const projects: ProjectSummary[] = all<ProjectRow>(
-      db,
-      `SELECT p.id, p.institution_id AS institutionId, p.owner_id AS ownerId, u.name AS ownerName,
-              p.title, p.description, p.is_shared AS isShared, p.created_at AS createdAt, p.updated_at AS updatedAt,
-              (SELECT COUNT(*) FROM experiments e WHERE e.project_id = p.id) AS experimentCount
-       FROM projects p JOIN users u ON u.id = p.owner_id
-       WHERE ${projectConditions.join(' AND ')}
-       ORDER BY p.updated_at DESC LIMIT 60`,
-      ...projectParams,
+    const projects: ProjectSummary[] = (
+      await all<ProjectRow>(
+        db,
+        `SELECT p.id, p.institution_id AS "institutionId", p.owner_id AS "ownerId", u.name AS "ownerName",
+                p.title, p.description, p.is_shared AS "isShared", p.created_at AS "createdAt", p.updated_at AS "updatedAt",
+                (SELECT COUNT(*) FROM experiments e WHERE e.project_id = p.id) AS "experimentCount"
+         FROM projects p JOIN users u ON u.id = p.owner_id
+         WHERE ${projectConditions.join(' AND ')}
+         ORDER BY p.updated_at DESC LIMIT 60`,
+        ...projectParams,
+      )
     )
       .filter((project) =>
         normalizeText(`${project.title} ${project.description} ${project.ownerName}`).includes(term),

@@ -1,17 +1,17 @@
-import { existsSync, mkdirSync } from 'node:fs'
-import { dirname, extname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { existsSync } from 'node:fs'
+import { extname, join } from 'node:path'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
 import cors from '@fastify/cors'
 import jwt from '@fastify/jwt'
 import multipart from '@fastify/multipart'
 import fastifyStatic from '@fastify/static'
-import { AVATAR_MAX_BYTES, avatarsDirectory, registerAvatarFileRoute } from './avatars.js'
-import { get, type Db } from './db.js'
-import { migrate, openDatabase } from './db.js'
+import { AVATAR_MAX_BYTES, registerAvatarFileRoute } from './avatars.js'
+import { get, migrate, openDatabase, type Db } from './db.js'
 import { seedDemoData } from './seed.js'
 import { AppError, forbidden, unauthorized } from './http.js'
 import { computeLicenseActive } from './accounts.js'
+import { loadConfig, type MailSettings } from './config.js'
+import { createMailer, type Mailer } from './mailer.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerInstitutionRoutes } from './routes/institutions.js'
 import { registerPlatformRoutes } from './routes/platform.js'
@@ -28,8 +28,12 @@ import { registerSearchRoutes } from './routes/search.js'
 import { registerNotificationRoutes } from './routes/notifications.js'
 
 export interface BuildAppOptions {
-  dbPath?: string
-  uploadsDir?: string
+  /** Ligação PostgreSQL/Neon. Por omissão usa DATABASE_URL (config.ts). */
+  databaseUrl?: string
+  /** Schema alternativo (usado pelos testes); por omissão `public`. */
+  dbSchema?: string
+  /** Não executar a migração do esquema (os testes criam o esquema a partir de um modelo). */
+  skipMigrate?: boolean
   jwtSecret?: string
   logger?: boolean
   serveWeb?: boolean
@@ -37,23 +41,31 @@ export interface BuildAppOptions {
   exposeResetTokens?: boolean
   seed?: boolean
   corsOrigin?: string
+  appUrl?: string
+  mail?: Partial<MailSettings>
+  mailer?: Mailer
 }
 
 export interface BuiltApp {
   app: FastifyInstance
   db: Db
+  mailer: Mailer
 }
 
 const DEFAULT_JWT_SECRET = 'engilab-dev-secret-altere-em-producao'
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp> {
-  const db = openDatabase(options.dbPath ?? ':memory:')
-  migrate(db)
-  if (options.seed) seedDemoData(db)
+  const config = loadConfig()
+  const databaseUrl = options.databaseUrl ?? config.databaseUrl
+  const db = openDatabase({ connectionString: databaseUrl, schema: options.dbSchema })
+  if (!options.skipMigrate) await migrate(db)
+  if (options.seed) await seedDemoData(db)
 
-  const uploadsDir =
-    options.uploadsDir ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'data', 'uploads')
-  mkdirSync(avatarsDirectory(uploadsDir), { recursive: true })
+  const appUrl = (options.appUrl ?? config.appUrl).replace(/\/+$/, '')
+  const mailer =
+    options.mailer ??
+    createMailer({ ...config.mail, ...options.mail }, { quiet: config.nodeEnv === 'test' || process.env.NODE_ENV === 'test' })
+  const exposeResetTokens = options.exposeResetTokens ?? config.exposeResetTokens
 
   const app = Fastify({
     logger: options.logger ?? false,
@@ -85,30 +97,39 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     } catch {
       throw unauthorized('Sessão inválida ou expirada. Inicie sessão novamente.')
     }
-    const payload = request.user as { sub?: unknown } | undefined
-    if (!payload || typeof payload.sub !== 'string') {
+    const payload = request.user as { sub?: unknown; ver?: unknown } | undefined
+    if (!payload || typeof payload.sub !== 'string' || typeof payload.ver !== 'number') {
       throw unauthorized('Sessão inválida. Inicie sessão novamente.')
     }
-    const row = get<{
+    const row = await get<{
       id: string
       institutionId: string | null
       role: 'superadmin' | 'admin' | 'teacher' | 'student'
       name: string
       email: string
       status: 'active' | 'suspended'
+      tokenVersion: number
+      emailVerifiedAt: string | null
       instStatus: 'active' | 'suspended' | null
       instLicenseStatus: 'active' | 'inactive' | null
       instLicensedUntil: string | null
     }>(
       db,
-      `SELECT u.id, u.institution_id AS institutionId, u.role, u.name, u.email, u.status,
-              i.status AS instStatus, i.license_status AS instLicenseStatus, i.licensed_until AS instLicensedUntil
+      `SELECT u.id, u.institution_id AS "institutionId", u.role, u.name, u.email, u.status,
+              u.token_version AS "tokenVersion", u.email_verified_at AS "emailVerifiedAt",
+              i.status AS "instStatus", i.license_status AS "instLicenseStatus", i.licensed_until AS "instLicensedUntil"
        FROM users u LEFT JOIN institutions i ON i.id = u.institution_id
        WHERE u.id = ?`,
       payload.sub,
     )
     if (!row) throw unauthorized('A conta associada a esta sessão já não existe.')
     if (row.status !== 'active') throw unauthorized('A sua conta está suspensa.')
+    if (row.tokenVersion !== payload.ver) {
+      throw unauthorized('A sua sessão foi encerrada. Inicie sessão novamente.')
+    }
+    if (!row.emailVerifiedAt) {
+      throw new AppError(403, 'Confirme o seu endereço de e-mail para continuar.', undefined, 'EMAIL_NOT_VERIFIED')
+    }
     if (row.institutionId && row.instStatus !== 'active') {
       throw forbidden('A instituição associada à sua conta encontra-se suspensa.')
     }
@@ -134,6 +155,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     if (error instanceof AppError) {
       return reply.status(error.status).send({
         message: error.message,
+        ...(error.code ? { code: error.code } : {}),
         ...(error.details && error.details.length > 0 ? { details: error.details } : {}),
       })
     }
@@ -166,20 +188,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
 
   // ───────────────────────── Rotas da API ─────────────────────────
   app.get('/api/health', async () => {
-    get(db, 'SELECT 1 AS ok')
+    await get(db, 'SELECT 1 AS ok')
     return { status: 'ok', timestamp: new Date().toISOString() }
   })
 
-  registerAvatarFileRoute(app, uploadsDir)
-  registerAuthRoutes(app, db, {
-    exposeResetTokens: options.exposeResetTokens ?? true,
-    uploadsDir,
-  })
+  registerAvatarFileRoute(app, db)
+  registerAuthRoutes(app, db, { mailer, appUrl, exposeResetTokens })
   registerInstitutionRoutes(app, db)
   registerPlatformRoutes(app, db)
-  registerUserRoutes(app, db)
-  registerInvitationRoutes(app, db)
-  registerAcademicRoutes(app, db)
+  registerUserRoutes(app, db, { mailer, appUrl })
+  registerInvitationRoutes(app, db, { mailer, appUrl })
+  registerAcademicRoutes(app, db, { mailer, appUrl })
   registerProjectRoutes(app, db)
   registerMaterialRoutes(app, db)
   registerLabRoutes(app)
@@ -212,8 +231,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   })
 
   app.addHook('onClose', async () => {
-    db.close()
+    await db.end()
   })
 
-  return { app, db }
+  return { app, db, mailer }
 }

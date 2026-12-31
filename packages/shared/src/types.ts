@@ -70,6 +70,51 @@ export interface LoginResponse {
   user: AuthUser
 }
 
+/** Resultado do envio de um e-mail (transporte usado e estado do envio). */
+export interface EmailDeliveryInfo {
+  provider: 'resend' | 'smtp' | 'console'
+  status: 'sent' | 'logged' | 'failed'
+}
+
+/** Resposta do registo: a conta é criada mas o acesso só é activado após confirmação do e-mail. */
+export interface RegisterResponse {
+  message: string
+  email: string
+  requiresEmailVerification: boolean
+  emailDelivery?: EmailDeliveryInfo
+  /** Devolvido apenas em desenvolvimento/testes para permitir confirmar sem servidor de e-mail. */
+  devConfirmationUrl?: string
+}
+
+export interface VerifyEmailResponse {
+  message: string
+  email: string
+}
+
+export interface ResendConfirmationResponse {
+  message: string
+  devConfirmationUrl?: string
+}
+
+export interface ChangePasswordResponse {
+  message: string
+  /** Novo token de sessão (as restantes sessões foram encerradas). */
+  token: string
+}
+
+export interface ChangeEmailResponse {
+  message: string
+  email: string
+  requiresEmailVerification: boolean
+  emailDelivery?: EmailDeliveryInfo
+  devConfirmationUrl?: string
+}
+
+export interface LogoutAllResponse {
+  message: string
+  token: string
+}
+
 /** Utilizador institucional visto pela superadministração da plataforma. */
 export interface PlatformUser {
   id: string
@@ -337,6 +382,8 @@ export interface SearchResults {
 export interface ApiErrorBody {
   message: string
   details?: string[]
+  /** Código legível para tratamento específico no cliente (ex.: EMAIL_NOT_VERIFIED). */
+  code?: string
 }
 
 export const AREA_IDS: AreaId[] = ['electronica', 'informatica', 'mecanica']

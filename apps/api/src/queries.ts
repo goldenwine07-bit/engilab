@@ -8,10 +8,10 @@ export interface ClassAccessRow {
   name: string
 }
 
-export function getClassAccess(db: Db, classId: string): ClassAccessRow | undefined {
+export async function getClassAccess(db: Db, classId: string): Promise<ClassAccessRow | undefined> {
   return get<ClassAccessRow>(
     db,
-    'SELECT id, institution_id AS institutionId, teacher_id AS teacherId, name FROM classes WHERE id = ?',
+    'SELECT id, institution_id AS "institutionId", teacher_id AS "teacherId", name FROM classes WHERE id = ?',
     classId,
   )
 }
@@ -38,12 +38,12 @@ export interface ActivityRow {
 }
 
 export const ACTIVITY_SELECT = `
-  SELECT a.id, a.institution_id AS institutionId, a.class_id AS classId, c.name AS className, co.name AS courseName,
-         a.title, a.description, a.lab_id AS labId, a.max_grade AS maxGrade, a.due_date AS dueDate, a.status,
-         a.author_id AS authorId, u.name AS authorName, a.created_at AS createdAt, a.updated_at AS updatedAt,
-         (SELECT COUNT(*) FROM submissions s WHERE s.activity_id = a.id) AS submissionCount,
-         (SELECT COUNT(*) FROM submissions s WHERE s.activity_id = a.id AND s.status = 'graded') AS gradedCount,
-         (SELECT COUNT(*) FROM class_enrollments e WHERE e.class_id = a.class_id) AS enrollmentCount
+  SELECT a.id, a.institution_id AS "institutionId", a.class_id AS "classId", c.name AS "className", co.name AS "courseName",
+         a.title, a.description, a.lab_id AS "labId", a.max_grade AS "maxGrade", a.due_date AS "dueDate", a.status,
+         a.author_id AS "authorId", u.name AS "authorName", a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+         (SELECT COUNT(*) FROM submissions s WHERE s.activity_id = a.id) AS "submissionCount",
+         (SELECT COUNT(*) FROM submissions s WHERE s.activity_id = a.id AND s.status = 'graded') AS "gradedCount",
+         (SELECT COUNT(*) FROM class_enrollments e WHERE e.class_id = a.class_id) AS "enrollmentCount"
   FROM activities a
   JOIN classes c ON c.id = a.class_id
   JOIN courses co ON co.id = c.course_id
@@ -80,10 +80,10 @@ export interface SubmissionRow {
 }
 
 export const SUBMISSION_SELECT = `
-  SELECT s.id, s.activity_id AS activityId, a.title AS activityTitle, c.name AS className, a.max_grade AS maxGrade,
-         s.student_id AS studentId, u.name AS studentName, u.email AS studentEmail,
-         s.content, s.project_id AS projectId, p.title AS projectTitle,
-         s.status, s.grade, s.feedback, s.submitted_at AS submittedAt, s.graded_at AS gradedAt
+  SELECT s.id, s.activity_id AS "activityId", a.title AS "activityTitle", c.name AS "className", a.max_grade AS "maxGrade",
+         s.student_id AS "studentId", u.name AS "studentName", u.email AS "studentEmail",
+         s.content, s.project_id AS "projectId", p.title AS "projectTitle",
+         s.status, s.grade, s.feedback, s.submitted_at AS "submittedAt", s.graded_at AS "gradedAt"
   FROM submissions s
   JOIN activities a ON a.id = s.activity_id
   JOIN classes c ON c.id = a.class_id
@@ -99,34 +99,57 @@ export function mapSubmission(row: SubmissionRow): Submission {
   }
 }
 
-export function getSubmissionByActivityStudent(db: Db, activityId: string, studentId: string): Submission | null {
-  const row = get<SubmissionRow>(db, `${SUBMISSION_SELECT} WHERE s.activity_id = ? AND s.student_id = ?`, activityId, studentId)
-  return row ? mapSubmission(row) : null
-}
-
-export function getSubmissionById(db: Db, submissionId: string): Submission | null {
-  const row = get<SubmissionRow>(db, `${SUBMISSION_SELECT} WHERE s.id = ?`, submissionId)
-  return row ? mapSubmission(row) : null
-}
-
-export function getSubmissionsForActivity(db: Db, activityId: string): Submission[] {
-  return all<SubmissionRow>(db, `${SUBMISSION_SELECT} WHERE s.activity_id = ? ORDER BY s.submitted_at DESC`, activityId).map(
-    mapSubmission,
+export async function getSubmissionByActivityStudent(
+  db: Db,
+  activityId: string,
+  studentId: string,
+): Promise<Submission | null> {
+  const row = await get<SubmissionRow>(
+    db,
+    `${SUBMISSION_SELECT} WHERE s.activity_id = ? AND s.student_id = ?`,
+    activityId,
+    studentId,
   )
+  return row ? mapSubmission(row) : null
 }
 
-export function getActivityById(db: Db, activityId: string): Activity | null {
-  const row = get<ActivityRow>(db, `${ACTIVITY_SELECT} WHERE a.id = ?`, activityId)
+export async function getSubmissionById(db: Db, submissionId: string): Promise<Submission | null> {
+  const row = await get<SubmissionRow>(db, `${SUBMISSION_SELECT} WHERE s.id = ?`, submissionId)
+  return row ? mapSubmission(row) : null
+}
+
+export async function getSubmissionsForActivity(db: Db, activityId: string): Promise<Submission[]> {
+  const rows = await all<SubmissionRow>(
+    db,
+    `${SUBMISSION_SELECT} WHERE s.activity_id = ? ORDER BY s.submitted_at DESC`,
+    activityId,
+  )
+  return rows.map(mapSubmission)
+}
+
+export async function getActivityById(db: Db, activityId: string): Promise<Activity | null> {
+  const row = await get<ActivityRow>(db, `${ACTIVITY_SELECT} WHERE a.id = ?`, activityId)
   return row ? mapActivity(row) : null
 }
 
-export function getActivitiesForClass(
+export async function attachStudentSubmissions(
+  db: Db,
+  activities: Activity[],
+  studentId: string,
+): Promise<Activity[]> {
+  for (const activity of activities) {
+    activity.mySubmission = await getSubmissionByActivityStudent(db, activity.id, studentId)
+  }
+  return activities
+}
+
+export async function getActivitiesForClass(
   db: Db,
   classId: string,
   options: { studentId?: string; includeDrafts: boolean },
-): Activity[] {
+): Promise<Activity[]> {
   const draftFilter = options.includeDrafts ? '' : "AND a.status != 'draft'"
-  const rows = all<ActivityRow>(
+  const rows = await all<ActivityRow>(
     db,
     `${ACTIVITY_SELECT} WHERE a.class_id = ? ${draftFilter}
      ORDER BY CASE a.status WHEN 'published' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, a.due_date IS NULL, a.due_date ASC, a.created_at DESC`,
@@ -134,16 +157,7 @@ export function getActivitiesForClass(
   )
   const activities = rows.map(mapActivity)
   if (options.studentId) {
-    for (const activity of activities) {
-      activity.mySubmission = getSubmissionByActivityStudent(db, activity.id, options.studentId)
-    }
-  }
-  return activities
-}
-
-export function attachStudentSubmissions(db: Db, activities: Activity[], studentId: string): Activity[] {
-  for (const activity of activities) {
-    activity.mySubmission = getSubmissionByActivityStudent(db, activity.id, studentId)
+    await attachStudentSubmissions(db, activities, options.studentId)
   }
   return activities
 }
@@ -152,11 +166,11 @@ export function attachStudentSubmissions(db: Db, activities: Activity[], student
  * Devolve as submissões mais recentes no âmbito da instituição (e, opcionalmente,
  * apenas das turmas de um docente). Usado no painel e nos relatórios.
  */
-export function getScopedSubmissions(
+export async function getScopedSubmissions(
   db: Db,
   scope: { institutionId: string; teacherId?: string; status?: SubmissionStatus },
   limit = 8,
-): Submission[] {
+): Promise<Submission[]> {
   const conditions = ['a.institution_id = ?']
   const params: string[] = [scope.institutionId]
   if (scope.teacherId) {
@@ -167,9 +181,10 @@ export function getScopedSubmissions(
     conditions.push('s.status = ?')
     params.push(scope.status)
   }
-  return all<SubmissionRow>(
+  const rows = await all<SubmissionRow>(
     db,
     `${SUBMISSION_SELECT} WHERE ${conditions.join(' AND ')} ORDER BY s.submitted_at DESC LIMIT ${limit}`,
     ...params,
-  ).map(mapSubmission)
+  )
+  return rows.map(mapSubmission)
 }

@@ -44,7 +44,7 @@ export function Classes() {
             ? 'Turmas em que está inscrito, com acesso às actividades e materiais de cada unidade curricular.'
             : user.role === 'admin'
               ? 'Todas as turmas da instituição: estudantes inscritos, docente titular e actividades associadas.'
-              : 'As turmas sob a sua responsabilidade. Inscreva estudantes e acompanhe as actividades publicadas.'
+              : 'Todas as turmas da instituição. Pode adicionar estudantes a qualquer turma; a edição e eliminação ficam reservadas ao docente titular e à administração.'
         }
         actions={
           staff ? (
