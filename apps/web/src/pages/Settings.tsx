@@ -299,6 +299,7 @@ function EmailForm({ user }: { user: AuthUser }) {
   const { logout } = useAuth()
   const navigate = useNavigate()
   const [newEmail, setNewEmail] = useState('')
+  const [emailUnlocked, setEmailUnlocked] = useState(false)
   const [currentPassword, setCurrentPassword] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -341,6 +342,8 @@ function EmailForm({ user }: { user: AuthUser }) {
     }
   }
 
+  // O campo «Novo e-mail» só aceita edição depois de focado, para que o
+  // autocompletar do browser nunca preencha aqui o e-mail guardado de outra conta.
   return (
     <Card className="p-5">
       <CardHeader
@@ -348,20 +351,26 @@ function EmailForm({ user }: { user: AuthUser }) {
         description="Altere o endereço de e-mail utilizado para iniciar sessão. A alteração exige a confirmação da palavra-passe actual, revoga todas as sessões e obriga à confirmação do novo e-mail."
         icon={<Mail size={19} className="text-slate-400" aria-hidden="true" />}
       />
-      <form onSubmit={submit} className="mt-5 space-y-4" noValidate>
+      <form onSubmit={submit} className="mt-5 space-y-4" noValidate autoComplete="off">
         {error && <Alert tone="error">{error}</Alert>}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="E-mail actual" htmlFor="settings-current-email">
-            <Input id="settings-current-email" value={user.email} disabled readOnly />
+            <Input id="settings-current-email" name="email-actual" value={user.email} disabled readOnly autoComplete="off" />
           </Field>
           <Field label="Novo e-mail de acesso" htmlFor="settings-new-email" required hint="Passará a ser o e-mail utilizado no login.">
             <Input
               id="settings-new-email"
-              type="email"
+              name="novo-email-acesso"
+              type="text"
+              inputMode="email"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
               value={newEmail}
               onChange={(event) => setNewEmail(event.target.value)}
+              onFocus={() => setEmailUnlocked(true)}
+              readOnly={!emailUnlocked}
               placeholder="nome@instituicao.ac.mz"
-              autoComplete="email"
               disabled={saving}
               maxLength={254}
             />
@@ -448,7 +457,7 @@ export function Settings() {
         <div className="space-y-6">
           <PhotoForm user={user} />
           <ProfileForm key={user.name} user={user} />
-          <EmailForm user={user} />
+          <EmailForm key={user.id} user={user} />
           <PasswordForm />
           <SessionsCard />
         </div>
