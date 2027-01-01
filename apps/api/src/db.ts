@@ -305,6 +305,10 @@ export function openDatabase(options: OpenDatabaseOptions): Db {
     connectionString,
     max: options.schema ? 4 : 10,
     idleTimeoutMillis: 30_000,
+    // Evita pedidos pendurados indefinidamente quando a rede/Neon oscila ou acorda.
+    connectionTimeoutMillis: 15_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
     ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}),
     ...(options.schema ? { options: `-c search_path=${options.schema},public` } : {}),
   })

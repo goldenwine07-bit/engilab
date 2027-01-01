@@ -151,12 +151,37 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     }
   })
 
+  const databaseUnavailableCodes = new Set([
+    'ETIMEDOUT',
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'ENOTFOUND',
+    'EHOSTUNREACH',
+    'ENETUNREACH',
+    '57P01',
+    '57P02',
+    '57P03',
+    '53300',
+  ])
+  const isDatabaseUnavailable = (value: unknown): boolean => {
+    if (!value || typeof value !== 'object') return false
+    const candidate = value as { code?: unknown; aggregateErrors?: unknown }
+    if (typeof candidate.code === 'string' && databaseUnavailableCodes.has(candidate.code)) return true
+    return Array.isArray(candidate.aggregateErrors) && candidate.aggregateErrors.some(isDatabaseUnavailable)
+  }
+
   app.setErrorHandler((error: FastifyError | AppError, request, reply) => {
     if (error instanceof AppError) {
       return reply.status(error.status).send({
         message: error.message,
         ...(error.code ? { code: error.code } : {}),
         ...(error.details && error.details.length > 0 ? { details: error.details } : {}),
+      })
+    }
+    if (isDatabaseUnavailable(error)) {
+      request.log.error(error)
+      return reply.status(503).send({
+        message: 'Base de dados temporariamente indisponível. Tente novamente dentro de momentos.',
       })
     }
     const code = (error as { code?: string }).code
