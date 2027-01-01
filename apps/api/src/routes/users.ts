@@ -46,7 +46,7 @@ export function registerUserRoutes(app: FastifyInstance, db: Db, mail: MailConte
       )
       let rows = await all<UserRow>(
         db,
-        `${USER_SELECT} WHERE institution_id = ?
+        `${USER_SELECT} WHERE institution_id = ? AND role <> 'superadmin'
          ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'teacher' THEN 1 ELSE 2 END, LOWER(name)`,
         account.institutionId,
       )
@@ -125,7 +125,7 @@ export function registerUserRoutes(app: FastifyInstance, db: Db, mail: MailConte
         db,
         `SELECT id, institution_id AS "institutionId", role, name, email, avatar_url AS "avatarUrl", status,
                 created_at AS "createdAt", last_login_at AS "lastLoginAt", password_hash AS "passwordHash"
-         FROM users WHERE id = ? AND institution_id = ?`,
+         FROM users WHERE id = ? AND institution_id = ? AND role <> 'superadmin'`,
         id,
         account.institutionId,
       )

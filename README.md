@@ -163,7 +163,7 @@ A base de dados do EngiLab foi criada no projecto Neon **`EngiLab`** (`raspy-sun
 - **Runtime**: **a API usa PostgreSQL/Neon em runtime** (`pg`); já não existe SQLite. `apps/api/src/db.ts` aplica migrações idempotentes/aditivas no arranque; a API lê `DATABASE_URL` (de `.env.local` em dev).
 - **Dados**: base migrada da antiga BD SQLite e actualizada por migração aditiva (contas existentes marcadas como verificadas, `token_version=0`, foto legada do superadmin importada para `user_avatars`). Contagens actuais: 2 instituições licenciadas, 16 utilizadores, 5 cursos, 7 turmas, 12 inscrições, 4 convites, 5 projectos, 7 experiências, 10 materiais, 6 actividades, 5 submissões, 21 notificações, 2 pedidos de reposição, 122 registos de auditoria, 1 foto na base (`user_avatars`), 0 contas por verificar, 1 e-mail registado em `email_outbox` (envio de consola).
 - **Fotos de perfil**: guardadas em `user_avatars` (BYTEA) e servidas por `/uploads/avatars/<userId>?v=<timestamp>`; o URL antigo devolve `404`. Sem ficheiros em disco.
-- **Ligação**: `neon init -y --agent opencode --org-id org-odd-rice-39620427 --project-id raspy-sunset-54261633`; credenciais apenas em `.env.local` / `.neon` (ignorados pelo Git); CLI autenticada na conta `goldenwine07@gmail.com`; skills e MCP Neon instalados no OpenCode.
+- **Ligação**: `neon init -y --agent opencode --org-id org-odd-rice-39620427 --project-id raspy-sunset-54261633`; credenciais apenas em `.env.local` / `.neon` (ignorados pelo Git); CLI autenticada na conta Neon do proprietário do projecto; skills e MCP Neon instalados no OpenCode.
 
 ```bash
 npm run db:neon:init     # aplicar/actualizar o esquema (idempotente e aditivo) e verificar
@@ -259,11 +259,11 @@ A página de login (`/login`) apresenta **apenas três botões de conta demo** �
 | **Professor** · UEM | `docente@uem.ac.mz` | professor |
 | **Director institucional** · UEM | `admin@uem.ac.mz` | director institucional (`role: admin`) |
 
-> O superadministrador (`superadmin@engilab.app` no seed, palavra-passe `EngiLab#2026`; na BD live o e-mail de acesso é actualmente `goldenwine07@gmail.com`) e as restantes contas do seed existem na base de dados mas **não são apresentados na página inicial**; podem ser usados escrevendo o e-mail manualmente. A conta de superadministrador é **global** (não pertence a nenhuma instituição) e por isso **não depende de nenhuma licença institucional**: entra mesmo que todas as instituições estejam sem licença.
+> O superadministrador (`superadmin@engilab.app` no seed, palavra-passe `EngiLab#2026`; na BD live o e-mail e a palavra-passe de acesso são privados e não são documentados neste repositório) e as restantes contas do seed existem na base de dados mas **não são apresentados na página inicial**; podem ser usados escrevendo o e-mail manualmente. A conta de superadministrador é **global** (não pertence a nenhuma instituição) e por isso **não depende de nenhuma licença institucional**: entra mesmo que todas as instituições estejam sem licença. O e-mail do superadministrador nunca é devolvido pela API a outros utilizadores nem registado na auditoria.
 >
-> **Nota sobre a BD live**: o hash da palavra-passe do superadmin foi alterado em 29/12/2026 via `POST /api/auth/change-password` e o e-mail de acesso alterado de `superadmin@engilab.app` para `goldenwine07@gmail.com` em 30/12/2026 via `POST /api/auth/change-email` (`audit_logs`). `EngiLab#2026` e `superadmin@engilab.app` continuam a ser os dados do seed para bases novas; a base Neon preserva o hash e o e-mail actuais. Use a palavra-passe actualmente definida para entrar com `goldenwine07@gmail.com`.
+> **Nota sobre a BD live**: o hash da palavra-passe e o e-mail de acesso do superadmin foram alterados em 29 e 30/12/2026 via `POST /api/auth/change-password` e `POST /api/auth/change-email`; por privacidade, o e-mail actual não é documentado aqui nem guardado em `audit_logs`. `EngiLab#2026` e `superadmin@engilab.app` continuam a ser os dados do seed para bases novas; a base Neon preserva as credenciais privadas actuais.
 >
-> **Como entrar como superadministrador e trocar os dados de acesso**: na BD live, em `/login`, escreva `goldenwine07@gmail.com` e a palavra-passe actual (numa base nova criada pelo seed: `superadmin@engilab.app` / `EngiLab#2026`) → «Entrar na plataforma». Depois abra **Configurações** (`/configuracoes`), onde estão disponíveis para qualquer conta:
+> **Como entrar como superadministrador e trocar os dados de acesso**: na BD live, em `/login`, escreva o e-mail privado do superadministrador (definido na base de dados, não documentado) e a palavra-passe actual (numa base nova criada pelo seed: `superadmin@engilab.app` / `EngiLab#2026`) → «Entrar na plataforma». Depois abra **Configurações** (`/configuracoes`), onde estão disponíveis para qualquer conta:
 > - **«Foto de perfil»** — carregar, alterar ou remover a foto (JPG/PNG/WebP até 2 MB); a imagem fica guardada na base de dados (`user_avatars`) e é servida por URL versionado.
 > - **«E-mail de acesso»** — indique o novo e-mail e a palavra-passe actual → «Alterar e-mail». A alteração revoga todas as sessões, envia uma ligação de confirmação para o novo endereço e só depois de confirmar é possível iniciar sessão com ele; sem e-mail real configurado, a ligação de desenvolvimento é mostrada no ecrã de início de sessão.
 > - **«Palavra-passe»** — palavra-passe actual, nova palavra-passe e confirmação → «Alterar palavra-passe» (termina as outras sessões e mantém a actual).
@@ -277,7 +277,7 @@ A página de login (`/login`) apresenta **apenas três botões de conta demo** �
 
 | E-mail | Papel | Instituição |
 |--------|-------|-------------|
-| superadmin@engilab.app | superadmin | — (plataforma) — na BD live o e-mail actual é `goldenwine07@gmail.com` |
+| superadmin@engilab.app | superadmin | — (plataforma) — na BD live o e-mail é privado e não é documentado |
 | admin@uem.ac.mz | director institucional | Universidade Agostinho Neto (inst-uem) |
 | docente@uem.ac.mz | professor | Universidade Agostinho Neto (inst-uem) |
 | docente2@uem.ac.mz | professor | Universidade Agostinho Neto (inst-uem) |

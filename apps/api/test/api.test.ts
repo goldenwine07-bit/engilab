@@ -65,6 +65,7 @@ let adminPool: Db | null = null
 let templatePromise: Promise<string> | null = null
 let schemaCounter = 0
 const liveSchemas = new Set<string>()
+const schemaByApp = new WeakMap<FastifyInstance, string>()
 
 function admin(): Db {
   if (!TEST_DATABASE_URL) {
@@ -126,6 +127,7 @@ async function setup(): Promise<FastifyInstance> {
     await admin().query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
   })
   await app.ready()
+  schemaByApp.set(app, schema)
   return app
 }
 
@@ -1770,4 +1772,83 @@ test('licenças institucionais: sem licença activa não há login, contas, conv
   assert.equal((revokeNew.json() as InstitutionInfo).licenseActive, false)
   assert.equal((await call(app, 'GET', '/api/auth/me', { token: newAdmin.token })).statusCode, 403)
   assert.equal((await call(app, 'POST', '/api/auth/login', { payload: { email: 'admin@academia.ac.mz', password: 'Password#2026' } })).statusCode, 403)
+})
+
+test('o e-mail do superadministrador nunca é visível para os restantes utilizadores', async (t) => {
+  const app = await setup()
+  t.after(() => app.close())
+
+  const superadminEmail = 'superadmin@engilab.app'
+  const adminSession = await login(app, 'admin@uem.ac.mz')
+  const teacher = await login(app, 'docente@uem.ac.mz')
+  const student = await login(app, 'estudante@uem.ac.mz')
+  const isptAdmin = await login(app, 'admin@ispt.ac.mz')
+
+  const endpoints = [
+    '/api/auth/me',
+    '/api/dashboard',
+    '/api/users',
+    '/api/users?q=super',
+    '/api/invitations',
+    '/api/courses',
+    '/api/classes',
+    '/api/activities',
+    '/api/materials',
+    '/api/projects',
+    '/api/experiments',
+    '/api/notifications',
+    '/api/institution',
+    '/api/reports/overview',
+    '/api/search?q=superadmin',
+    '/api/search?q=engilab',
+  ]
+  for (const session of [adminSession, teacher, student, isptAdmin]) {
+    for (const url of endpoints) {
+      const res = await call(app, 'GET', url, { token: session.token })
+      assert.equal(
+        res.body.toLowerCase().includes(superadminEmail.toLowerCase()),
+        false,
+        `${url} expôs o e-mail do superadministrador (${res.statusCode})`,
+      )
+    }
+  }
+
+  // A listagem de utilizadores do director institucional só contém a sua instituição.
+  const adminUsers = (await call(app, 'GET', '/api/users', { token: adminSession.token })).json() as {
+    email: string
+    role: string
+    institutionId: string | null
+  }[]
+  assert.ok(adminUsers.length > 0)
+  assert.ok(adminUsers.every((item) => item.role !== 'superadmin' && item.institutionId === 'inst-uem'))
+  assert.equal(adminUsers.some((item) => item.email === superadminEmail), false)
+
+  // Quando o superadministrador altera o seu e-mail, a auditoria não guarda os endereços.
+  const superadmin = await login(app, superadminEmail)
+  const newEmail = 'privado.super@engilab.app'
+  const changed = await call(app, 'POST', '/api/auth/change-email', {
+    token: superadmin.token,
+    payload: { newEmail, currentPassword: DEMO_PASSWORD },
+  })
+  assert.equal(changed.statusCode, 200, changed.body)
+
+  const schema = schemaByApp.get(app)
+  assert.ok(schema)
+  const oldEmailRows = await get<{ count: number }>(
+    admin(),
+    `SELECT COUNT(*) AS "count" FROM "${schema}".audit_logs WHERE details ILIKE ?`,
+    `%${superadminEmail}%`,
+  )
+  const newEmailRows = await get<{ count: number }>(
+    admin(),
+    `SELECT COUNT(*) AS "count" FROM "${schema}".audit_logs WHERE details ILIKE ?`,
+    `%${newEmail}%`,
+  )
+  assert.equal(Number(oldEmailRows?.count ?? 0), 0)
+  assert.equal(Number(newEmailRows?.count ?? 0), 0)
+  const audit = await get<{ details: string }>(
+    admin(),
+    `SELECT details FROM "${schema}".audit_logs WHERE action = 'auth.change_email' AND actor_id = 'usr-super' ORDER BY created_at DESC LIMIT 1`,
+  )
+  assert.deepEqual(JSON.parse(audit?.details ?? '{}'), { emailChanged: true })
 })

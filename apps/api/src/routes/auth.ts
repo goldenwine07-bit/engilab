@@ -396,7 +396,9 @@ export function registerAuthRoutes(
         action: 'auth.change_email',
         entity: 'user',
         entityId: account.id,
-        details: { from: row.email, to: body.newEmail },
+        // A conta global de superadministrador não pertence a nenhuma instituição:
+        // o seu e-mail privado nunca deve ficar registado para outros utilizadores.
+        details: account.role === 'superadmin' ? { emailChanged: true } : { from: row.email, to: body.newEmail },
       })
     })
 

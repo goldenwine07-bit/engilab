@@ -33,7 +33,7 @@ O `neon init` criou/actualizou:
 - `neon.ts` (versionado) — configuração declarativa `@neon/config/v1` (preview realtime, auth, bucket privado `uploads`). Os serviços declarados **ainda não foram provisionados** (`neon deploy` não foi executado).
 - `package.json` / `package-lock.json` — dependências `@neon/config`, `@neon/env` e `pg` (usado pela API e pelos scripts).
 - Configuração global do OpenCode (`~/.config/opencode/opencode.jsonc`) — servidor MCP `Neon` e skills `neon`, `neon-postgres`, `neon-auth`, `neon-functions`, `neon-object-storage`, `neon-realtime`, `neon-ai-gateway`.
-- Perfil `DEFAULT` da CLI Neon (`~/.config/neon/credentials.json`) — autenticado com a API key da conta `goldenwine07@gmail.com` (fora do repositório).
+- Perfil `DEFAULT` da CLI Neon (`~/.config/neon/credentials.json`) — autenticado com a API key da conta Neon do proprietário do projecto (fora do repositório).
 
 > Nunca versionar `.env.local`, `.neon` ou chaves. O `.gitignore` já exclui `.env`, `.env.local`, `.env.*.local` e `.neon`.
 
