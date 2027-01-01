@@ -20,6 +20,8 @@
     "db:neon:init": "node scripts/neon-db.mjs init",
     "db:neon:migrate": "node scripts/neon-db.mjs migrate",
     "db:neon:verify": "node scripts/neon-db.mjs --verify",
+    "db:supabase:apply": "node scripts/supabase-db.mjs apply",
+    "db:supabase:verify": "node scripts/supabase-db.mjs verify",
     "test": "npm run build:packages && node scripts/test.mjs",
     "lint": "npm run lint -w @engilab/web"
   },

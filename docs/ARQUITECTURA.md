@@ -56,7 +56,7 @@
 - **Fotos de perfil**: endpoints autenticados actuam apenas sobre a própria conta (`account.id`); o ficheiro é identificado pela assinatura real (não pelo nome/MIME), máximo 2 MB, guardado em `user_avatars` na base de dados (sem disco); a substituição gera um URL versionado novo e o URL antigo passa a `404`; remover apaga a linha e limpa `avatar_url`. A rota pública valida a versão (`?v=`), envia `X-Content-Type-Options: nosniff` + cache imutável. `users.avatar_url` é devolvido em `AuthUser`, `/api/users` e nos estudantes da turma.
 - **Colaboração entre docentes**: qualquer docente da instituição pode ler turmas e actividades publicadas/encerradas de colegas (sem submissões nem rascunhos); a gestão de actividades, notas e submissões continua restrita ao docente titular/admin.
 - **Gestão global do superadministrador**: as rotas `/api/platform/users` usam exclusivamente `superadminOnly` e filtram alvos a contas institucionais (`institution_id IS NOT NULL` e perfil `admin`/`teacher`/`student`), pelo que o superadmin nunca se altera a si próprio por esta via e não toca no perfil nem na instituição de cada conta. A criação directa exige licença activa e revoga convites pendentes do mesmo e-mail; alterações de e-mail/palavra-passe e suspensões ficam auditadas (`platform.user.*`). O isolamento institucional das restantes rotas mantém-se intacto: o superadmin recupera contas, mas cursos, turmas, actividades e submissões continuam a ser geridos dentro de cada instituição.
-- **Row Level Security (Supabase)**: Migração `0002_rls.sql` define políticas por instituição/perfil; `0003_licenses_invitations.sql` acrescenta as colunas de licença, a tabela `invitations` com RLS, o trigger `handle_new_user` por convite e o bloqueio total quando a licença não está activa. O esquema Neon (`neon/schema.sql`) replica o modelo operacional da API sem RLS (o isolamento é garantido nas queries da API).
+- **Row Level Security (Supabase)**: Migração `0002_rls.sql` define políticas por instituição/perfil; `0003_licenses_invitations.sql` acrescenta as colunas de licença, a tabela `invitations` com RLS, o trigger `handle_new_user` por convite e o bloqueio total quando a licença não está activa; `0004_fix_rls_returning.sql` reescreve `activities_select`/`projects_select` sem auto-consulta (compatível com `INSERT/UPDATE ... RETURNING`). As 4 migrações foram aplicadas e validadas (59 verificações de RLS/triggers) num PostgreSQL 18.7 real na Neon — base dedicada `engilab_supabase` com camada de compatibilidade Supabase (`scripts/supabase-db.mjs`) — mas não num projecto Supabase Cloud. O esquema operacional da API (`neon/schema.sql`, base `EngiLabdb`) não tem RLS: o isolamento é garantido nas queries da API.
 - **Neon (PostgreSQL)**: projecto `EngiLab` (`raspy-sunset-54261633`), branch `production`, base `EngiLabdb`; **17 tabelas** (inclui `user_avatars`, `email_verifications`, `email_outbox`), 40 índices e 30 chaves estrangeiras; **a API usa Postgres em runtime** (`DATABASE_URL`). O esquema é aplicado por migração idempotente/aditiva (`npm run db:neon:migrate`/`db:neon:verify`). Os testes correm em esquemas temporários clonados na Neon. Ver `docs/NEON.md`.
 - **Triggers de guarda**: Impedem alteração de `institution_id`, `owner_id`, `author_id`, `user_id`, `student_id`, `activity_id`, `class_id` após criação.
 - **Palavras-passe**: Hash scrypt via `apps/api/src/security.ts`; nunca guardadas em texto plano.
@@ -145,7 +145,7 @@ Protegidas: `/`, `/engenharias`, `/laboratorios`, `/laboratorios/:labId`, `/labo
 ## 5. Estratégia de isolamento institucional
 
 - **API (PostgreSQL/Neon em runtime)**: queries `requireInstitution(request)` filtram por `account.institutionId` adicionado ao JWT; os testes de isolamento correm em esquemas temporários na Neon.
-- **Postgres + RLS (Supabase)**: políticas em todas as tabelas com funções `private.current_institution_id()`, `private.current_user_role()`, etc. O service_role ignora RLS; pedidos com JWT autenticado são sujeitos a todas as políticas.
+- **Postgres + RLS (Supabase)**: políticas em todas as 13 tabelas com funções `private.current_institution_id()`, `private.current_user_role()`, etc. O service_role ignora RLS; pedidos com JWT autenticado são sujeitos a todas as políticas. Validado num Postgres real (Neon `engilab_supabase`) com JWT simulado (`request.jwt.claims`); não validado contra Supabase Cloud/PostgREST.
 - **Funções auxiliares** no esquema `private` (migração 0002_rls.sql) são `SECURITY DEFINER` com `search_path = ''` para evitar recursão em políticas da tabela `profiles`.
 
 ## 6. Migrações e deployment
@@ -154,7 +154,8 @@ Protegidas: `/`, `/engenharias`, `/laboratorios`, `/laboratorios/:labId`, `/labo
   - `0001_schema.sql` — esquema relacional completo (artefacto Supabase; o esquema operacional da API é `neon/schema.sql`)
   - `0002_rls.sql` — helpers, RLS, guards, grants
   - `0003_licenses_invitations.sql` — licenças institucionais, tabela `invitations` (RLS + guardas), criação de contas apenas por convite e bloqueio por licença
-- **Limitação**: O schema foi entregue como artefato mas **não foi aplicado** a um projeto Supabase real. Para produção, execute `supabase db push` ou cole o SQL manualmente.
+  - `0004_fix_rls_returning.sql` — políticas `SELECT` de `activities`/`projects` sem auto-consulta (corrige `INSERT/UPDATE ... RETURNING`)
+- **Aplicação real**: as 4 migrações foram aplicadas no PostgreSQL 18.7 da Neon, base dedicada `engilab_supabase`, via `scripts/supabase-db.mjs` (`npm run db:supabase:apply` / `db:supabase:verify`): 13 tabelas, 57 políticas, 13 triggers, 25 funções e 59 verificações passaram; instalação limpa também testada. **Limitação**: não foram aplicadas a um projecto Supabase Cloud (sem `SUPABASE_ACCESS_TOKEN`/sessão `supabase login`; projecto existente inactivo e limite de projectos gratuitos). Para Supabase Cloud: `supabase db push` ou colar os 4 ficheiros no SQL Editor.
 - A API usa PostgreSQL/Neon em runtime (`DATABASE_URL`; sem SQLite). Build `npm run build:api` compila o TypeScript para `dist/server.js`.
 
 ## 7. Variáveis de ambiente relevantes
@@ -188,4 +189,4 @@ Próximos passos (próximos commits/itens da checklist):
 5. ✅ Criar contas reais via API e executar fluxos académicos completos
 6. ✅ Build final + smoke test no browser
 7. ✅ Publicação no GitHub (ver README)
-8. ⚠️ Supabase: migrações prontas; falta credenciais do utilizador para criar o projecto remoto
+8. ✅/⚠️ Supabase: migrações 0001–0004 aplicadas e validadas em PostgreSQL real (Neon `engilab_supabase`, 59 verificações); falta acesso à conta Supabase Cloud (`SUPABASE_ACCESS_TOKEN`/login) para as aplicar num projecto Supabase

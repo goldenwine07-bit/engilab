@@ -1,12 +1,37 @@
 # EngiLab — Supabase (PostgreSQL + RLS)
 
-> **Importante**: O schema SQL foi entregue como artefacto de deployment em `supabase/migrations/`, mas **não foi aplicado a um projeto Supabase real** durante o desenvolvimento. A API usa PostgreSQL/Neon em runtime (`neon/schema.sql`). Para colocar em produção com Supabase, execute as migrações no painel Supabase ou via CLI e adapte a ligação (`DATABASE_URL`).
+> **Estado (31/12/2026)**: as 4 migrações foram **aplicadas e validadas num PostgreSQL real** — PostgreSQL 18.7 do projecto Neon `EngiLab` (`raspy-sunset-54261633`), numa **base dedicada `engilab_supabase`** (a base operacional da API, `EngiLabdb`, não foi alterada), com uma camada de compatibilidade Supabase (`auth.users`, `auth.uid()`, papéis `anon`/`authenticated`/`service_role`). Resultado: 13 tabelas com RLS, 57 políticas, 13 triggers, 25 funções auxiliares e **59 verificações funcionais** (RLS, isolamento entre instituições, licenças, convites e guardas). Ainda **não foi aplicado a um projecto Supabase Cloud** porque não há `SUPABASE_ACCESS_TOKEN`/sessão `supabase login` nesta máquina (o projecto Supabase existente está inactivo e a organização no limite de projectos gratuitos). Para Supabase Cloud, execute `supabase db push` ou cole os 4 ficheiros, por ordem, no SQL Editor — ver secção 3. A API usa PostgreSQL/Neon em runtime (`neon/schema.sql`).
 
 ## Ficheiros entregues
 
 - `supabase/migrations/0001_schema.sql` — esquema relacional + triggers base
 - `supabase/migrations/0002_rls.sql` — funções auxiliares, Row Level Security, guard triggers, grants
 - `supabase/migrations/0003_licenses_invitations.sql` — licenças institucionais (`license_status`, `licensed_until`, `licensed_at`), tabela `invitations` (pré-registo) com RLS, trigger `handle_new_user` apenas por convite, bloqueio por licença em `current_institution_id()` e guardas actualizadas
+- `supabase/migrations/0004_fix_rls_returning.sql` — **correcção descoberta ao aplicar num Postgres real**: as políticas `SELECT` de `activities` e `projects` chamavam funções que voltavam a consultar a própria tabela, pelo que `INSERT/UPDATE ... RETURNING` (usado pelo PostgREST/Supabase) falhava com `42501 new row violates row-level security policy`. A 0004 reescreve essas políticas para avaliar as colunas da própria linha, mantendo as mesmas regras de visibilidade.
+
+## 0. Aplicação e validação num PostgreSQL real (Neon)
+
+O script `scripts/supabase-db.mjs` aplica as migrações a uma **base dedicada** na Neon, criando antes o mínimo necessário para emular o ambiente Supabase num Postgres gerido:
+
+- papéis `anon`, `authenticated` (NOLOGIN) e `service_role` (NOLOGIN, `BYPASSRLS`);
+- esquema `auth` com `auth.users` (`id`, `email`, `raw_user_meta_data`, `raw_app_meta_data`, `created_at`) e funções `auth.uid()`, `auth.jwt()`, `auth.role()` e `auth.email()` baseadas em `request.jwt.claims`/`request.jwt.claim.*` (como o PostgREST faz);
+- privilégios padrão do `service_role` em `public`, tal como no Supabase;
+- registo das migrações em `supabase_migrations.schema_migrations` (equivalente ao CLI Supabase).
+
+```bash
+npm run db:supabase:apply    # cria/prepara engilab_supabase (Neon) e aplica as migrações pendentes
+npm run db:supabase:verify   # valida catálogo + 59 verificações de RLS/triggers (rollback no fim)
+node scripts/supabase-db.mjs apply --verify   # aplicar e verificar numa só execução
+```
+
+A ligação base é lida de `DATABASE_URL_UNPOOLED`, `NEON_DATABASE_URL` ou `DATABASE_URL` (ou `SUPABASE_COMPAT_ADMIN_URL`); o nome da base pode ser alterado com `--database=<nome>` (por omissão `engilab_supabase`; a base operacional é recusada por segurança). A base de compatibilidade fica **sem dados de teste** — a verificação corre dentro de uma transacção revertida no fim.
+
+Resultados da última execução (31/12/2026, PostgreSQL 18.7, Neon `engilab_supabase`):
+
+- 4 migrações aplicadas (`0001`–`0004`), também testadas de raiz numa base temporária (removida no fim);
+- 13 tabelas com RLS activo, 57 políticas, 13 triggers, 25 funções em `private`;
+- 59 verificações passaram: trigger `handle_new_user` (convite obrigatório, licença activa, superadmin global, inscrição automática, notificação), RLS por perfil (superadmin, admin, docente, estudante, anon), isolamento UEM vs ISPT, bloqueio por falta de licença, guardas (papel/e-mail/instituição imutáveis, licença só pelo superadmin, titular da turma só pelo admin, convites imutáveis), submissões/avaliação/notas e `INSERT/UPDATE ... RETURNING` em `activities` e `projects`;
+- contagens de dados na base de compatibilidade: todas as tabelas a 0 (apenas esquema).
 
 ## 1. Esquema (0001_schema.sql)
 
@@ -86,7 +111,7 @@
 | `projects` | dono, admin ou docente se partilhado | próprio owner na instituição | dono | dono |
 | `experiments` | próprio, admin, ou docente se projecto partilhado | próprio user na instituição; projecto próprio se indicado | — | próprio user |
 | `materials` | mesma instituição | staff (autor = próprio) | admin ou autor (teacher) | admin ou autor (teacher) |
-| `activities` | gestor ou estudante inscrito em publicada/encerrada | staff com gestão da turma | gestor | gestor |
+| `activities` | gestor ou estudante inscrito em publicada/encerrada (política inline desde 0004, compatível com `RETURNING`) | staff com gestão da turma | gestor | gestor |
 | `submissions` | próprio estudante ou gestor da actividade | estudante inscrito (status submitted, grade null, etc.) | estudante (enquanto submitted/returned) ou avaliador (graded/returned) | gestor |
 | `notifications` | próprio user | (service_role / funções) | próprio user (marcar como lida) | próprio user |
 | `audit_logs` | admin da instituição ou superadmin | (service_role) | — | — |
@@ -111,47 +136,58 @@
 
 ## 3. Como aplicar
 
-### Opção A — Supabase CLI (recomendado)
+### Opção A — Neon/PostgreSQL real com camada de compatibilidade (aplicado e validado)
 
 ```bash
-# Instalar CLI
-npm install -g supabase
-
-# Inicializar projeto local (opcional, para testes!)
-supabase init
-supabase start
-
-# Aplicar migrações
-supabase db reset
-# ou para projeto remoto:
-supabase link --project-ref <your-project-ref>
-supabase db push
+npm run db:supabase:apply    # aplica as migrações pendentes na base dedicada engilab_supabase
+npm run db:supabase:verify   # valida RLS/triggers (59 verificações, rollback no fim)
 ```
 
-### Opção B — SQL Editor do painel Supabase
+Detalhes na secção 0. Para outro Postgres gerido, defina `SUPABASE_COMPAT_ADMIN_URL` (ligação com privilégios de criação de papéis/bases) e use `--database=<nome>`.
+
+### Opção B — Supabase Cloud via CLI (requer `SUPABASE_ACCESS_TOKEN`)
+
+```bash
+# Autenticar (interactivo, na máquina do utilizador) ou definir SUPABASE_ACCESS_TOKEN
+npx --yes supabase@latest login
+
+# Inicializar projeto local (opcional, requer Docker)
+npx --yes supabase@latest init
+npx --yes supabase@latest start
+npx --yes supabase@latest db reset
+
+# Aplicar ao projeto remoto (todas as 4 migrações, por ordem):
+npx --yes supabase@latest link --project-ref <project-ref>
+npx --yes supabase@latest db push
+```
+
+Também é possível aplicar sem CLI, com `psql`/SQL Editor, depois de o projecto Supabase existir (o Supabase já fornece `auth.users`, `auth.uid()`, papéis e `service_role`).
+
+### Opção C — SQL Editor do painel Supabase
 
 1. Abrir o painel do projeto em https://supabase.com/dashboard
 2. Ir em **SQL Editor**
 3. Colar o conteúdo de `0001_schema.sql` → Run
 4. Colar o conteúdo de `0002_rls.sql` → Run
 5. Colar o conteúdo de `0003_licenses_invitations.sql` → Run
+6. Colar o conteúdo de `0004_fix_rls_returning.sql` → Run
 
 ## 4. Limitações e avisos honestos
 
-- ⚠️ **Não aplicado nem testado contra Postgres real**: o schema (incluindo `0003_licenses_invitations.sql`, escrito em 29/12/2026) nunca foi executado num Postgres/Supabase porque não havia credenciais `SUPABASE_ACCESS_TOKEN`/login disponíveis no ambiente. Pode conter erros de sintaxe ou de lógica RLS que só serão detectados quando correr num projeto real.
+- ✅ **Validado contra PostgreSQL real, mas não contra Supabase Cloud**: as 4 migrações foram aplicadas e testadas (59 verificações de RLS/triggers) no PostgreSQL 18.7 do projecto Neon, base dedicada `engilab_supabase`, com camada de compatibilidade (`auth.users`, `auth.uid()`, papéis, `request.jwt.claims`). Isto detectou e corrigiu o problema de `INSERT ... RETURNING` em `activities`/`projects` (0004). **Não** foram executadas contra um projecto Supabase Cloud nem com o Supabase Auth/PostgREST reais, porque não há `SUPABASE_ACCESS_TOKEN`/sessão `supabase login` disponível (o projecto Supabase existente está inactivo e a organização atingiu o limite de projectos gratuitos).
+- ⚠️ **Divergência face à API actual**: as migrações Supabase cobrem o modelo base (perfis/auth.users, turmas, actividades, submissões, licenças, convites). Não incluem as funcionalidades mais recentes da API/Neon: `user_avatars`, confirmação de e-mail, `email_outbox`, `token_version`/revogação de sessões, colaboração de professores em turmas alheias nem gestão global de contas pelo superadmin. O esquema operacional da API é `neon/schema.sql`.
 - ⚠️ **Modelo de contas por convite no Supabase Auth**: como o trigger `handle_new_user` rejeita inscrições sem convite, o formulário de registo público do Supabase Auth (`/auth/v1/signup`) só funciona para e-mails previamente convidados em `public.invitations`; o registo real da aplicação é feito pela API (`/api/auth/register`).
-- ⚠️ **Integração API**: a API (`apps/api`) usa PostgreSQL/Neon em runtime com `pg`. Para usar Supabase Postgres, é necessário aplicar as migrações e apontar `DATABASE_URL` para o projecto Supabase (o RLS do Supabase não foi validado; a API aplica o isolamento nas queries).
-- ⚠️ **Email**: Supabase Auth envia emails reais apenas se configurado (SMTP). A API local não envia emails; tokens de reposição são devolvidos na resposta em dev.
-- ⚠️ **RLS e service_role**: pedidos com `service_role` ignoram RLS por desenho; é responsabilidade do backend (API) impor a autorização antes de usar a chave de serviço.
-- ⚠️ **Storage**: não há bucket nem upload de ficheiros configurado; `materials.url` é apenas uma string.
-- ⚠️ **Realtime**: não configurado.
-- ✅ **Testes que existem**: os testes de API (`apps/api/test/api.test.ts`) testam o isolamento (UEM vs ISPT) contra PostgreSQL/Neon em esquemas temporários — não testam RLS do Supabase directamente.
+- ⚠️ **Integração API**: a API (`apps/api`) usa PostgreSQL/Neon em runtime com `pg` e tabelas próprias (`users`, não `profiles`/`auth.users`). Para usar um projecto Supabase como base da API seria necessário adaptar o modelo de dados/autenticação (a API aplica o isolamento nas queries; o RLS Supabase é uma camada separada).
+- ⚠️ **Email**: a API envia e-mails via transporte configurável (`MAIL_TRANSPORT=resend|smtp|console`; sem credenciais fica em `email_outbox`/consola e expõe ligações só em dev). O Supabase Auth, se usado, tem o seu próprio SMTP.
+- ⚠️ **RLS e service_role**: pedidos com `service_role` ignoram RLS por desenho; é responsabilidade do backend impor a autorização antes de usar a chave de serviço.
+- ⚠️ **Storage / Realtime**: não há bucket nem upload configurado no Supabase; `materials.url` é apenas uma string. Realtime não configurado.
+- ✅ **Testes que existem**: `scripts/supabase-db.mjs verify` testa RLS/triggers/isolamento com JWT simulado (`SET ROLE` + `request.jwt.claims`) contra PostgreSQL real (Neon, 59 verificações, rollback no fim); os testes de API (`apps/api/test/api.test.ts`) testam o isolamento UEM vs ISPT contra a Neon em esquemas temporários. Não há testes contra Supabase Cloud/PostgREST.
 
 ## 5. Próximos passos sugeridos
 
-1. Autenticar a CLI (`npx supabase login` ou `SUPABASE_ACCESS_TOKEN`) e criar projecto (`supabase projects create`)
-2. Aplicar migrações (`supabase link --project-ref <ref>` + `supabase db push`)
-3. Conceder licença às instituições (`update public.institutions set license_status='active', licensed_at=now()`) e criar o superadmin via Admin API (`raw_app_meta_data.engilab_role = 'superadmin'`); restantes contas por convite (`invitations` + registo)
-4. Aplicar as migrações Supabase a um projecto real e validar o RLS (a API já usa `pg`, compatível com Postgres/Supabase)
-5. Configurar SMTP para emails reais
-6. Criar testes de integração contra Postgres (ex: `pgTAP` ou testes com `supabase start` local)
+1. Quando houver acesso à conta Supabase: `npx --yes supabase@latest login` (ou `SUPABASE_ACCESS_TOKEN`) e criar/desbloquear um projecto Supabase
+2. Aplicar as 4 migrações (`supabase link --project-ref <ref>` + `supabase db push`)
+3. Validar no Supabase Cloud com JWT reais do Supabase Auth/PostgREST (os testes locais usam JWT simulado); opcionalmente `supabase start` + `supabase db reset` com Docker
+4. Conceder licença às instituições (`update public.institutions set license_status='active', licensed_at=now()`) e criar o superadmin via Admin API (`raw_app_meta_data.engilab_role = 'superadmin'`); restantes contas por convite (`invitations` + registo)
+5. Decidir se as funcionalidades novas da API (avatares, confirmação de e-mail, revogação de sessões, colaboração entre docentes) serão portadas para migrações Supabase
+6. Configurar SMTP do Supabase Auth ou usar a API com o transporte de e-mail configurado

@@ -1,6 +1,6 @@
 # EngiLab — Laboratório Virtual Multidisciplinar de Engenharia
 
-> **Versão técnica**: 31 de Dezembro de 2026 (dados em Neon/PostgreSQL em runtime + fotos de perfil guardadas na base + confirmação de e-mail + envio real configurável por SMTP/Resend + professores a adicionar estudantes + gestão global de utilizadores pelo superadministrador)
+> **Versão técnica**: 31 de Dezembro de 2026 (dados em Neon/PostgreSQL em runtime + fotos de perfil guardadas na base + confirmação de e-mail + envio real configurável por SMTP/Resend + professores a adicionar estudantes + gestão global de utilizadores pelo superadministrador + migrações Supabase 0001–0004 aplicadas e validadas em PostgreSQL real na Neon)
 
 Plataforma de laboratório virtual multidisciplinar para engenharia, em português (pré-AO90). Abaixo encontrará o estado actual, o modelo de contas e licenças, requisitos, roadmap e instruções para executar a plataforma.
 
@@ -15,7 +15,7 @@ Plataforma de laboratório virtual multidisciplinar para engenharia, em portugu�
 - **Monorepo** com `apps/*` + `packages/*`
 - **Frontend**: React 19.3 + TypeScript + Vite 8.4.6 + Tailwind v4 + React Router 7.18
 - **Backend**: Fastify 5 + TypeScript + PostgreSQL (`pg`) + JWT com versão de sessão + scrypt + upload de fotos de perfil (`@fastify/multipart`) + transporte de e-mail configurável (`nodemailer` SMTP, Resend HTTP ou consola)
-- **Base de dados**: **PostgreSQL Neon em runtime** (`neon/schema.sql` / `apps/api/src/db.ts`, projecto `EngiLab`) — fotos de perfil, tokens de confirmação e registo de e-mails incluídos na base; esquema PostgreSQL/Supabase entregue apenas como artefacto (não aplicado a um projecto real)
+- **Base de dados**: **PostgreSQL Neon em runtime** (`neon/schema.sql` / `apps/api/src/db.ts`, projecto `EngiLab`) — fotos de perfil, tokens de confirmação e registo de e-mails incluídos na base; **migrações Supabase 0001–0004 aplicadas e validadas (RLS/triggers) numa base PostgreSQL real dedicada `engilab_supabase` na Neon** (não aplicadas a um projecto Supabase Cloud por falta de credenciais)
 - **Simuladores**: 13 labs em 3 áreas (Electrónica 4, Informática 4, Mecânica 5)
 - **Renderização**: Canvas 2D + Three.js/R3F/Drei
 
@@ -73,9 +73,9 @@ Regras transversais:
 engilab/
 ├─ apps/           # Aplicações (api, web)
 ├─ packages/       # Bibliotecas partilhadas (electronics, informatics, mechanics, shared, simulation-2d, simulation-3d, simulation-core)
-├─ supabase/       # Migrações PostgreSQL (0001_schema.sql, 0002_rls.sql, 0003_licenses_invitations.sql)
+├─ supabase/       # Migrações PostgreSQL (0001_schema.sql, 0002_rls.sql, 0003_licenses_invitations.sql, 0004_fix_rls_returning.sql)
 ├─ neon/           # Esquema PostgreSQL operacional para Neon (schema.sql — 17 tabelas)
-├─ scripts/        # dev.mjs, test.mjs, neon-db.mjs (migração/verificação Neon)
+├─ scripts/        # dev.mjs, test.mjs, neon-db.mjs (migração/verificação Neon), supabase-db.mjs (migrações Supabase em Postgres real)
 ├─ neon.ts         # Configuração declarativa @neon/config (serviços Neon; ainda não provisionados)
 ├─ docs/           # Documentação detalhada (ARQUITECTURA.md, API.md, MODELOS_VALIDACAO.md, ROADMAP_12_FASES.md, SUPABASE.md, NEON.md)
 ├─ .env.example    # Variáveis de ambiente
@@ -135,13 +135,21 @@ MAIL_FROM=EngiLab <no-reply@engilab.app>
 
 ## 🗄️ Migrações Supabase
 
-Existem três migrações em `supabase/migrations/`:
+Existem quatro migrações em `supabase/migrations/`:
 
 - **0001_schema.sql**: Esquema relacional base (institutions, profiles, courses, classes, class_enrollments, projects, experiments, materials, activities, submissions, notifications, audit_logs; triggers `set_updated_at`, `handle_new_user`).
 - **0002_rls.sql**: Funções auxiliares (`current_institution_id`, `current_user_role`, `is_superadmin`, etc.), políticas Row Level Security (RLS) em todas as tabelas e triggers de guarda contra escalada de privilégios.
 - **0003_licenses_invitations.sql**: Licenças institucionais (`license_status`, `licensed_until`, `licensed_at`), tabela `invitations` (com índice único parcial em `lower(email)` para convites pendentes e RLS), `handle_new_user` apenas por convite (com verificação de licença), bloqueio por licença em `current_institution_id()` e guardas actualizadas (perfil/email/instituição imutáveis; licença só pelo superadmin).
+- **0004_fix_rls_returning.sql**: Correcção real detectada em Postgres: as políticas `SELECT` de `activities` e `projects` auto-consultavam a tabela, fazendo falhar `INSERT/UPDATE ... RETURNING` (usado pelo PostgREST/Supabase) com `42501 new row violates row-level security policy`; passam a avaliar as colunas da própria linha com as mesmas regras.
 
-> **Limitação**: As migrações foram entregues como artefacto de deployment, mas **não foram aplicadas a um projecto Supabase real** — o projecto Supabase existente está inactivo e a organização atingiu o limite de projectos gratuitos; o token disponível não tem permissão `organizations_read`. Para testes, a API usa PostgreSQL/Neon (esquemas temporários). Para usar Postgres/Supabase real, execute `supabase db push` ou cole os três ficheiros, por ordem, no SQL Editor do painel Supabase. Ver `docs/SUPABASE.md`. (A base PostgreSQL operacional do EngiLab está na Neon — ver secção seguinte.)
+**Aplicação e validação num projecto real (31/12/2026)**: as 4 migrações foram aplicadas e validadas no **PostgreSQL 18.7 real do projecto Neon `EngiLab`**, numa **base dedicada `engilab_supabase`** (mesmo projecto/branch; a base operacional `EngiLabdb` não foi alterada), com uma camada de compatibilidade Supabase (`auth.users`, `auth.uid()`, `request.jwt.claims`, papéis `anon`/`authenticated`/`service_role`). Resultado: **13 tabelas com RLS, 57 políticas, 13 triggers, 25 funções auxiliares, 4 migrações registadas e 59/59 verificações** (convites/licenças, isolamento UEM vs ISPT, RLS por perfil, guardas, submissões/notas e `RETURNING`). A instalação limpa das 4 migrações também foi testada numa base temporária (removida). A base de compatibilidade fica sem dados de teste (a verificação usa uma transacção revertida).
+
+```bash
+npm run db:supabase:apply    # aplica as migrações pendentes em engilab_supabase (Neon)
+npm run db:supabase:verify   # valida catálogo + 59 verificações de RLS/triggers (rollback)
+```
+
+> **Limitação honesta**: as migrações foram validadas contra PostgreSQL real (Neon) com JWT simulado, mas **ainda não contra um projecto Supabase Cloud** (Auth/PostgREST reais): não há `SUPABASE_ACCESS_TOKEN`/sessão `supabase login` nesta máquina; o projecto Supabase existente está inactivo e a organização atingiu o limite de projectos gratuitos. Quando houver acesso, aplique com `npx --yes supabase@latest login`, `supabase link --project-ref <ref>` e `supabase db push`, ou cole os 4 ficheiros por ordem no SQL Editor. O modelo Supabase também não inclui ainda as funcionalidades mais recentes da API (avatares, confirmação de e-mail, revogação de sessões, colaboração de professores). Ver `docs/SUPABASE.md`. (A base PostgreSQL operacional do EngiLab está na Neon — ver secção seguinte.)
 
 ---
 
@@ -149,7 +157,7 @@ Existem três migrações em `supabase/migrations/`:
 
 A base de dados do EngiLab foi criada no projecto Neon **`EngiLab`** (`raspy-sunset-54261633`, organização `org-odd-rice-39620427` / `Tech_Solutions`, região `aws-us-east-2`, PostgreSQL 18.7):
 
-- **Branch**: `production` (`br-steep-sunset-boos3frj`) · **Base**: `EngiLabdb` (esquema `public`).
+- **Branch**: `production` (`br-steep-sunset-boos3frj`) · **Bases**: `EngiLabdb` (esquema `public`, operacional da API) e `engilab_supabase` (compatibilidade Supabase: 4 migrações + RLS validada, 0 dados de teste).
 - **Consola**: <https://console.neon.tech/app/projects/raspy-sunset-54261633/>
 - **Esquema**: `neon/schema.sql` — **17 tabelas** (`institutions`, `courses`, `users`, `user_avatars`, `classes`, `class_enrollments`, `invitations`, `projects`, `experiments`, `materials`, `activities`, `submissions`, `notifications`, `password_resets`, `email_verifications`, `email_outbox`, `audit_logs`), com **40 índices**, **30 chaves estrangeiras**, e-mails em `citext` e índice único parcial dos convites pendentes.
 - **Runtime**: **a API usa PostgreSQL/Neon em runtime** (`pg`); já não existe SQLite. `apps/api/src/db.ts` aplica migrações idempotentes/aditivas no arranque; a API lê `DATABASE_URL` (de `.env.local` em dev).
@@ -162,6 +170,8 @@ npm run db:neon:init     # aplicar/actualizar o esquema (idempotente e aditivo) 
 npm run db:neon:migrate  # o mesmo, sem importar fotos legadas
 npm run db:neon:verify   # verificar tabelas/colunas, contagens, integridade e avisos
 node scripts/neon-db.mjs migrate --import-avatars  # importar fotos legadas do disco (se existirem)
+npm run db:supabase:apply   # aplicar migrações Supabase (0001–0004) em engilab_supabase
+npm run db:supabase:verify  # validar RLS/triggers da base de compatibilidade (59 verificações)
 ```
 
 > **Estado**: a base Neon é a base operacional da API. Os serviços declarados em `neon.ts` (auth, realtime, bucket `uploads`) continuam **não provisionados**; a autenticação é JWT próprio com scrypt e as fotos ficam em `user_avatars`. Detalhes em `docs/NEON.md`.
@@ -428,6 +438,7 @@ curl http://localhost:3333/api/health
 npm test      # 28/28 (API: 10 grupos + 18 testes de simuladores)
 npm run lint  # ESLint — 0 erros
 npm run build # packages + API + web
+npm run db:supabase:verify  # 59 verificações de RLS/triggers das migrações Supabase (Postgres real/Neon)
 ```
 
 URLs activas neste ambiente:
@@ -453,7 +464,7 @@ URLs activas neste ambiente:
 - **Neon**: A base PostgreSQL do projecto Neon `EngiLab` (`raspy-sunset-54261633`) é a base operacional da API desde 31/12/2026 (17 tabelas, 40 índices, 30 FKs, fotos de perfil em `user_avatars`, confirmação em `email_verifications`, registo de envios em `email_outbox`). Os serviços declarados em `neon.ts` (auth, realtime, bucket `uploads`) continuam **não provisionados** (`neon deploy` não foi executado); os testes correm em esquemas temporários na Neon.
 - **Gestão global do superadmin**: abrange instituições e contas (directores, professores e estudantes). Cursos, turmas, actividades, materiais e submissões continuam a ser geridos dentro de cada instituição; o superadmin repõe o acesso e a instituição retoma a gestão académica. Não existe eliminação definitiva de contas pela plataforma (use a suspensão, que preserva os dados). Repor palavra-passe, alterar e-mail ou suspender uma conta revoga as sessões activas dessa conta.
 - **Fotos de perfil**: guardadas na base de dados (`user_avatars`, `BYTEA`, máximo 2 MB, JPG/PNG/WebP validados por assinatura). Não há redimensionamento/recorte no servidor (o enquadramento quadrado é visual, via CSS `object-cover`), nem verificação antivírus; os URLs antigos devolvem `404` após substituição. Não são usados serviços de object storage.
-- **Supabase**: As 3 migrações SQL estão prontas (`0001`, `0002`, `0003`), mas **não foram aplicadas a um projecto Postgres/Supabase real** — o projecto Supabase existente está inactivo, a organização atingiu o limite de 2 projectos gratuitos e o token disponível não tem `organizations_read`. O RLS não foi validado contra Postgres real.
+- **Supabase**: As 4 migrações SQL (`0001`–`0004`) foram **aplicadas e validadas contra PostgreSQL real** (Neon, base dedicada `engilab_supabase`, 59 verificações de RLS/triggers com camada de compatibilidade Supabase). Ainda **não** foram aplicadas a um projecto Supabase Cloud (Auth/PostgREST reais) porque não há `SUPABASE_ACCESS_TOKEN`/sessão `supabase login` nesta máquina — o projecto Supabase existente está inactivo e a organização atingiu o limite de 2 projectos gratuitos. O modelo Supabase também não inclui ainda avatares, confirmação de e-mail, revogação de sessões nem colaboração de professores (essas funcionalidades estão na API/Neon). Ver `docs/SUPABASE.md`.
 - **E-mail**: o transporte é configurável por ambiente (Resend HTTP, SMTP via `nodemailer` ou consola), mas **não há credenciais SMTP/Resend configuradas neste projecto**. Com `MAIL_TRANSPORT=auto` e sem chaves, os envios ficam no transporte de consola: são registados em `email_outbox` (sem corpo/token) e as ligações de confirmação/reposição são devolvidas em `devConfirmationUrl`/`resetToken` apenas quando `EXPOSE_RESET_TOKENS=true` (dev/testes). Para envio real, configure `RESEND_API_KEY` (com domínio remetente verificado) ou `SMTP_*` e `MAIL_FROM`; em produção use `EXPOSE_RESET_TOKENS=false`.
 - **3D**: Apenas o simulador `sistema-massa-mola` usa Three.js/R3F. Os outros simuladores são 2D (Canvas).
 - **Pagamentos/planos**: Apenas metadados (`plan` em institutions); as licenças são concedidas/revogadas manualmente pelo superadmin — não há gateway de pagamento nem renovação automática.
@@ -466,7 +477,8 @@ URLs activas neste ambiente:
 
 ## 🛡️ Segurança e RLS
 
-- Todas as tabelas têm Row Level Security (RLS) activado nas migrações Supabase; `0003` adiciona `invitations` e o bloqueio por licença em `current_institution_id()`.
+- Todas as 13 tabelas têm Row Level Security (RLS) activado nas migrações Supabase; `0003` adiciona `invitations` e o bloqueio por licença em `current_institution_id()`; `0004` torna as políticas `SELECT` de `activities`/`projects` compatíveis com `INSERT/UPDATE ... RETURNING`.
+- As migrações foram validadas num PostgreSQL real (Neon, base dedicada `engilab_supabase`): 57 políticas, 13 triggers, 25 funções auxiliares e 59 verificações (`npm run db:supabase:verify`).
 - Funções auxiliares no esquema `private` controlam isolamento por instituição e verificação de licença.
 - Triggers de guarda impedem alterações indevidas de `institution_id`, `owner_id`, `author_id`, `role`, `email` e da licença institucional.
 - **A autorização não vive apenas no frontend** — as queries da API incluem `requireInstitution`, verificações de role e verificação de licença activa em cada pedido autenticado; o registo exige convite pendente.

@@ -11,7 +11,7 @@
 | Região | `aws-us-east-2` |
 | Versão PostgreSQL | 18.7 |
 | Branch | `production` — `br-steep-sunset-boos3frj` |
-| Base de dados | `EngiLabdb` (esquema `public`) |
+| Bases de dados | `EngiLabdb` (esquema `public`, operacional da API) e `engilab_supabase` (compatibilidade Supabase: migrações 0001–0004 + RLS validada, sem dados) |
 | Consola | <https://console.neon.tech/app/projects/raspy-sunset-54261633/> |
 
 > O projecto `dawn-night-35628362` (`my-neon-project`, `aws-eu-central-1`) existe na mesma organização, mas **não** é o projecto do EngiLab e não foi alterado.
@@ -89,6 +89,6 @@ A suite usa a mesma ligação (`DATABASE_URL_UNPOOLED` se existir, senão `DATAB
 ## 6. Limitações e próximos passos
 
 - **Serviços Neon Auth / Realtime / Object Storage** declarados em `neon.ts` não estão provisionados nem integrados; a autenticação continua a ser JWT própria da API com hashes scrypt e as fotos de perfil são guardadas em `user_avatars` na própria base (não no bucket S3).
-- **Sem RLS no esquema Neon**: o isolamento institucional é garantido pelas queries da API (testado na suite); o RLS existe apenas nas migrações Supabase (`supabase/migrations/`), também não aplicadas.
+- **Sem RLS na base operacional (`EngiLabdb`)**: o isolamento institucional é garantido pelas queries da API (testado na suite). As migrações Supabase (`supabase/migrations/`, 0001–0004) foram aplicadas e validadas numa base separada do mesmo projecto Neon, `engilab_supabase`, com camada de compatibilidade Supabase (`auth.users`, `auth.uid()`, papéis `anon`/`authenticated`/`service_role`, JWT simulado via `request.jwt.claims`): 13 tabelas com RLS, 57 políticas, 13 triggers e 59 verificações (`npm run db:supabase:apply` / `db:supabase:verify`). A base operacional não foi alterada. Não foi aplicado a um projecto Supabase Cloud (sem credenciais).
 - **Sem backups/CI-CD** configurados para o projecto Neon; o plano Free permite ramos e restore do lado da Neon.
 - **Sem credenciais de e-mail reais** configuradas: com `MAIL_TRANSPORT=auto` e sem `RESEND_API_KEY`/`SMTP_HOST`, os e-mails ficam registados em `email_outbox`/consola e as ligações de confirmação são expostas em `devConfirmationUrl` quando `EXPOSE_RESET_TOKENS=true`. Configure SMTP ou Resend para envio real (ver `.env.example`).
